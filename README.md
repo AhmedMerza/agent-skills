@@ -40,6 +40,8 @@ My personal collection of agent skills, synced across machines — works with [C
 | `ui-polish` | Craft on one screen — type, color, spacing, interaction states. |
 | `ux-audit` | Does the page work for the human — friction, cognitive load. Ethics-gated. |
 | `validate-plan` | Adversarially stress-tests a plan before executing. Verdict: proceed/reconsider. |
+| `create-verification-skill` | Generates a repo's own `verify-<app>` skill (launch, doctor, drive, evidence, cleanup) plus a feature map, proven end to end once. `/ship-check` and `/qa-sweep` use it when present. |
+| `maintain-verification-skill` | Keeps that skill and feature map honest: source readers per feature, one live pass over every feature, one PR/MR of proven fixes. |
 | `ship-check` | Final gate before merge — is the change complete against the problem it claims to solve? |
 | `prove-the-test` | Breaks the thing a new test guards; confirms the test actually goes red. |
 | `spinoff` | Banks what a finished branch made cheap — as a backlog, never a bigger diff. |
