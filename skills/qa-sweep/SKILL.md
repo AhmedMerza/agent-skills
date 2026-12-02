@@ -39,7 +39,7 @@ git diff upstream/dev...HEAD --name-only
 git log upstream/dev..HEAD --oneline
 ```
 
-Then map changed files to routes — **look the mapping up, don't guess it**:
+If the repo has a verify skill with a feature map (`.claude/skills/verify-*/features/`), use its Launch/Doctor/Drive recipes and the feature files whose entry points the diff touches — that is the maintained mapping. Otherwise, or for anything the map misses, map changed files to routes — **look the mapping up, don't guess it**:
 
 - **Controllers** → `php artisan route:list --path=<segment>`, or grep `routes/` for the controller name. This is a real lookup; never infer a URL from a file path.
 - **Vue pages** → grep for the `Inertia::render('Path/To/Page')` that mounts the component, then find that controller's route.
