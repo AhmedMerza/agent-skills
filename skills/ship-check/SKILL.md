@@ -19,6 +19,8 @@ The code is written. Tests maybe pass. `mr-review` maybe found no bugs. And it c
 
 You cannot judge whether a fix is complete without knowing *exactly* what it was supposed to do. **Restate the original problem in one line** — from the ticket, the root-cause diagnosis, the user's ask, the MR description. If you can't state it crisply, go read it before judging. Every pass below is measured against *this line*, not against "does the code look reasonable."
 
+When the work came through a lead or a brief, the brief is someone's summary of the ask, not the ask. Find the user's own words (the brief's `USER'S WORDS`, the issue, the conversation), quote them, and check each thing they asked for. A clause the brief dropped and the diff doesn't deliver is a 🔧 gap. "Meets the approved scope" is not a verdict on what the user asked for.
+
 ## A limit worth knowing about this skill
 
 You are judging code you probably wrote, so your judgment is contaminated — you will re-derive the
@@ -69,6 +71,8 @@ Static passes can't tell you a screen is confusing. If the diff touches what a u
   - the `design` Critique said "worth redirecting" and the new page is still on the old look (not page-scoped to the house look, `design` Default → Established app), or no Critique ran;
   - `ui-audit` dimension 7 (design quality) or 8 (at-a-glance) scores 1 or below on a changed screen;
   - the PR/MR has no `ui-polish` field → device table (Build mode step 5), or a changed screen still shows most of its values as plain text / "label: value" cells where a lookup row in `ui-polish/reference/screen-patterns.md` applies (status → pill or stepper, route → line, money/quantity → figure tile or meter, person → mark, time → words). A text-only screen is unfinished even when it works;
+  - a field → device row that stays text or a placeholder because "the API doesn't send it", with no linked backend issue/MR and no user yes to ship without it;
+  - the visual evidence is only bounds/overflow passes or Ahem-font goldens, or a frozen clock hides a state the screen exists to show (countdown, deadline) — that is not evidence the screen looks right;
   - missing house motion: the `animate` coverage pass (`app-teardown/motion-pass.sh` `open` + `targets`; Flutter: `app-teardown/flutter/motion_pass.dart` + `perf_test.dart`) shows a block fade or no per-element entrance, an interactive kind with no response, or any `flash-before-entrance` / `stuck-hidden` / replay / long-frame flag;
   - a count or KPI on a changed page that opens nothing, or whose drill-down total differs from the headline;
   - the user named a reference and the first screenful departs from its skeleton (ui-polish Build mode step 1) with no stated reason — e.g. the main chart pushed below the fold;

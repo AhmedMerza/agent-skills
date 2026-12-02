@@ -113,6 +113,10 @@ Then:
    measure, say so — never claim it looks right unseen.
    For a reference-led build or correction, reproduce the **same visible state** on both sides:
    route, viewport, theme, locale, scroll position, data, and interaction state (rest, hover,
+   **"The API doesn't send it" is not a reason to stay text.** It is a data gap: name the field,
+   file the backend issue (or open its MR), and link it in the row. Shipping that row as text or a
+   placeholder (an empty "No photo" box, a raw slug) needs the user's yes in so many words; a lead's
+   "no backend work" is not that yes. A row with no link and no yes is unfinished.
    focus-visible, active, open, loading, or selected). Put same-scale crops side by side and inspect
    the painted control, not only its DOM or hit target. Verify geometry and computed styles, then
    verify the screenshot; neither is sufficient alone. Do not say “matched”, “fixed”, or “parity”
@@ -129,6 +133,10 @@ Then:
    [Android native notifications](reference/android-notifications.md) before editing `RemoteViews`;
    verify the actual collapsed, expanded and heads-up notification on at least one target OEM device.
 
+   **Bounds and overflow checks passing is not looking.** Render with the real font (not the Ahem
+   test font) and the fixture clock injected into the widget (a `DateTime.now()` in the screen
+   freezes every golden on one state, e.g. "deadline reached"), open each PNG, and write one line
+   per screen on what is weakest. "No weakness" needs a reason.
 ## Reference Documents
 
 Consult these for deep guidance on specific topics. The principles are stack-agnostic; the code

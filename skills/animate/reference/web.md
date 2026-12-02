@@ -646,6 +646,105 @@ const resisted = past > 0 ? limit + past * 0.35 : raw      // rubber-band
 
 ---
 
+## `momentumSnap` + `depthOverlay` — one retargetable spring *(inspired by Emil Kowalski's apple-design skill)*
+
+Both are one value driven by a spring that keeps its velocity when retargeted. A fixed-duration tween (CSS, WAAPI or a GSAP `to`) restarts at the ease's own speed, which is what made the release stall and the close-mid-open jump in `assets/fluid-gesture-lab/`. This is the per-frame physics carve-out from the GSAP rule. Numbers and the when-NOT are in the decision map.
+
+```ts
+// composables/useSpringValue.ts: one value, retargetable, keeps its velocity
+export const springConfig = (response: number, damping = 1) =>      // Apple's terms: period (s), damping ratio
+  ({ k: (2 * Math.PI / response) ** 2, c: 4 * Math.PI * damping / response })
+
+export function useSpringValue(render: (x: number) => void, initial = 0, eps = 0.3) {   // eps in the value's units
+  const s = { x: initial, v: 0, to: initial }                // v in units per SECOND
+  let cfg = springConfig(0.45), raf = 0, last = 0
+  const frame = (now: number) => {
+    const dt = Math.min(64, now - last); last = now
+    const n = Math.ceil(dt), h = dt / n / 1000                // ≤1 ms substeps: stable at any frame rate
+    for (let i = 0; i < n; i++) { s.v += (-cfg.k * (s.x - s.to) - cfg.c * s.v) * h; s.x += s.v * h }
+    if (Math.abs(s.x - s.to) < eps && Math.abs(s.v) < eps * 20) { s.x = s.to; s.v = 0; raf = 0 }
+    else raf = requestAnimationFrame(frame)
+    render(s.x)
+  }
+  return {
+    state: s,
+    // retarget; velocity omitted = keep the current one. The clock starts NOW, so the first frame after a
+    // release integrates only the time since the finger lifted (the whole frame made a 2.3× jump).
+    to(target: number, c = cfg, velocity?: number) {
+      s.to = target; cfg = c; if (velocity !== undefined) s.v = velocity
+      if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame) }
+    },
+    set(x: number) { cancelAnimationFrame(raf); raf = 0; s.x = s.to = x; s.v = 0; render(x) },  // drag 1:1, or a catch
+    stop() { cancelAnimationFrame(raf); raf = 0 },            // call in onUnmounted
+  }
+}
+```
+
+**`momentumSnap`**: a carousel or pager. The track is `display:flex`, item `PITCH` apart, `touch-action: pan-y` on the viewport.
+
+```ts
+const DECAY = 0.993, TAU = DECAY / (1 - DECAY) / 1000           // projection time constant, s (≈ .142)
+const SNAP = springConfig(Math.PI * TAU, 1)                      // coasts like the projection: only the rounding adds force
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+const dir = getComputedStyle(viewport).direction === 'rtl' ? -1 : 1
+const max = (count - 1) * PITCH
+const pos = useSpringValue(x => { track.style.transform = `translateX(${-dir * x}px)` })
+const band = (p: number) => p < 0 ? -(-p * 120 / (120 - p)) : p > max ? max + (p - max) * 120 / (120 + p - max) : p
+
+let drag: { id: number; x0: number; p0: number; samples: { t: number; x: number }[] } | null = null
+viewport.addEventListener('pointerdown', e => {
+  if (drag) return                                               // a second finger never takes over
+  viewport.setPointerCapture(e.pointerId)
+  pos.set(pos.state.x)                                           // catch mid-flight: it stops under the finger
+  drag = { id: e.pointerId, x0: e.clientX, p0: pos.state.x, samples: [{ t: e.timeStamp, x: pos.state.x }] }
+})
+viewport.addEventListener('pointermove', e => {
+  if (e.pointerId !== drag?.id) return
+  const raw = drag.p0 - dir * (e.clientX - drag.x0)              // the content under the finger binds 1:1
+  drag.samples = [...drag.samples.filter(q => e.timeStamp - q.t <= 150), { t: e.timeStamp, x: raw }]
+  pos.set(band(raw))
+})
+const release = (e: PointerEvent) => {
+  if (e.pointerId !== drag?.id) return
+  const v = fingerVelocity(drag.samples, e.timeStamp); drag = null
+  const i = Math.max(0, Math.min(count - 1, Math.round((pos.state.x + v * TAU) / PITCH)))   // nearest to the PROJECTION
+  reduce ? pos.set(i * PITCH) : pos.to(i * PITCH, SNAP, v)       // seeded with the finger's velocity
+}
+viewport.addEventListener('pointerup', release); viewport.addEventListener('pointercancel', release)
+
+// px/s over the last 100 ms of events; 0 if the finger rested > 60 ms before lifting (no ghost flick)
+function fingerVelocity(samples: { t: number; x: number }[], tUp: number) {
+  const last = samples.at(-1)!; if (tUp - last.t > 60) return 0
+  const first = samples.find(q => last.t - q.t <= 100)!
+  return last.t > first.t ? (last.x - first.x) / (last.t - first.t) * 1000 : 0
+}
+```
+Prev/next buttons and arrow keys call `pos.to(target, SNAP)` (velocity kept). The active dot/label follows `Math.round(x / PITCH)` inside `render`. Write the transform directly; a reactive `:style` re-renders the component every frame of the drag.
+
+> GSAP's `Draggable` + `InertiaPlugin` with `snap: v => Math.round(v / PITCH) * PITCH` also projects and snaps, and is fine where `Draggable` is already in use. It decelerates on an ease rather than a spring and was not measured in the lab.
+
+**`depthOverlay`**: a sheet or dialog that pushes the page back. The page sits on a dark backdrop. Animate `clip-path`, not `border-radius`, which repaints.
+
+```ts
+const OPEN = springConfig(0.45, 1), CLOSE = springConfig(0.32, 1), FADE = springConfig(0.18, 1)
+const p = useSpringValue(render, 0, 0.0005)                      // 0 closed … 1 open: the ONE value
+function render(x: number) {                                     // every visual is a pure function of p
+  const q = Math.max(0, x)
+  if (!reduce) {
+    page.style.transform = `translateY(${12 * q}px) scale(${1 - 0.06 * q})`   // transform-origin: 50% 0
+    page.style.clipPath = `inset(0 round ${radius + 6 * q}px)`
+    sheet.style.transform = `translateY(${(1 - x) * (sheet.offsetHeight + 40)}px)`
+  }
+  scrim.style.opacity = String(0.38 * q)
+  sheet.style.opacity = String(reduce ? q : 1)                   // reduced motion: no travel, no recede, the fade is the cue
+  sheet.inert = scrim.inert = p.state.to === 0
+}
+const setOpen = (open: boolean) => p.to(open ? 1 : 0, reduce ? FADE : open ? OPEN : CLOSE)   // velocity kept → reverses cleanly
+```
+Move focus into the sheet on open and back to the trigger on close; Escape and the scrim close it. With Vuetify's `v-bottom-sheet`/`v-dialog`, set `transition="none"` and drive the content from the same `p`. If Vuetify animates the sheet while `p` animates the page, the two drift apart and a close mid-open no longer reverses cleanly.
+
+---
+
 ## One-shot scroll reveal *(distinct from `scrollScrub`)*
 
 `scrollScrub` ties a value to scroll position continuously and reverses. This is the *other* thing — a reveal that fires **once** when the element enters view and then stays put. Different mechanism, different laws: this one is a discrete change (law 10 does not apply), so it can use normal easing.

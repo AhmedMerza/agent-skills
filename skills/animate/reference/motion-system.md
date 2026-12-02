@@ -102,6 +102,10 @@ What keeps this calm is small travel and long decelerating eases, not stillness.
 - primary button may be magnetic (follows 0.2–0.3 × cursor offset, 500 ms) — fine pointer only;
 - the selected tab / nav / segment pill **travels** to the new item (360 ms leading edge,
   550 ms trailing) — it never just re-renders in place.
+- a drag or flick released over discrete items (carousel, pager, detents) lands on the item nearest the
+  **projected** resting point and springs there seeded with the finger's velocity (`momentumSnap`).
+  Snapping to the item nearest the finger sent a short flick back, and a fixed ease stalled to ×0.35
+  of the finger's speed at release (`assets/fluid-gesture-lab/`).
 
 **Navigation:** an element present in both views (a search field, a product image) **travels** instead —
 exit-and-replay made the search field vanish for 10 frames and reappear 99.5 px away. Otherwise the
@@ -187,7 +191,8 @@ picker result, any content-derived icon), always on, not a per-screen choice:
 
 **Overlays:** drawer slides from its edge (450–600 ms, expo.out or slight back-out), its sections
 cascade 40–50 ms apart after 80–120 ms; modal and menu `pop` from the button that opened them;
-close is `exit`. Toast in `pop` (back-out 1.8), out 250–300 ms, auto-dismiss ~3 s.
+close is `exit`. A sheet or dialog also **pushes the page back** (`depthOverlay`): page scale .94 + rounded
+clip + scrim .38, with all of it driven by one critically damped spring so a close mid-open reverses with no jump. Toast in `pop` (back-out 1.8), out 250–300 ms, auto-dismiss ~3 s.
 
 **State-change feedback** (save, toggle, add, pay): the acted-on thing lands with an overshoot
 (`pop`, 420–550 ms), whatever it hit squashes ~3.5 % for 80 ms, and the related summary number

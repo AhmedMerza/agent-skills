@@ -370,6 +370,69 @@ ImageFiltered(
 
 ---
 
+## `momentumSnap` + `depthOverlay` — one spring that keeps its velocity *(inspired by Emil Kowalski's apple-design skill)*
+
+The physics are the same as web (decision map; measured in `assets/fluid-gesture-lab/`). In Flutter both are an unbounded `AnimationController` driven by `animateWith(SpringSimulation(...))`. Retargeting passes the controller's own `velocity`, and a release passes the finger's.
+
+```dart
+SpringDescription springOf(double response, [double ratio = 1]) => SpringDescription.withDampingRatio(
+    mass: 1, stiffness: math.pow(2 * math.pi / response, 2).toDouble(), ratio: ratio);
+
+const decay = 0.993;                                   // per ms, as on web
+const tau = decay / (1 - decay) / 1000;                // s ≈ .142: projected = pos + v·tau
+final snapSpring = springOf(math.pi * tau);            // coasts like the projection; only the rounding adds force
+```
+
+**`momentumSnap`**: a carousel drawn from one offset (`Transform.translate(offset: Offset(-dir * pos.value, 0))` over a `Row`, or each item positioned from `pos.value`).
+
+```dart
+late final pos = AnimationController.unbounded(vsync: this);   // value = offset in px; item i rests at i * pitch
+
+GestureDetector(
+  onHorizontalDragStart: (_) => pos.stop(),                     // catch mid-flight: it stops under the finger
+  onHorizontalDragUpdate: (d) => pos.value -= dir * d.primaryDelta!,   // 1:1; dir = -1 under TextDirection.rtl
+  onHorizontalDragEnd: (DragEndDetails d) {
+    final v = -dir * d.velocity.pixelsPerSecond.dx;              // the finger's velocity, content units, px/s
+    final i = ((pos.value + v * tau) / pitch).round().clamp(0, count - 1);   // nearest to the PROJECTION
+    if (MediaQuery.of(context).disableAnimations) { pos.value = i * pitch; return; }
+    pos.animateWith(SpringSimulation(snapSpring, pos.value, i * pitch, v));  // seeded: no stall at release
+  },
+  child: ...,
+)
+```
+Flutter's `VelocityTracker` already fits the recent samples and returns zero when the pointer stopped before lifting, so `DragEndDetails.velocity` needs no 60 ms rule. Add rubber-banding in `onHorizontalDragUpdate` past the ends (`max + ex·120/(120+ex)`). Buttons retarget with `SpringSimulation(snapSpring, pos.value, target, pos.velocity)`. **Inside a scrollable,** do the same in a `ScrollPhysics` subclass: override `createBallisticSimulation` to round `position.pixels + velocity * tau` to the item and return `ScrollSpringSimulation(snapSpring, position.pixels, target, velocity)`. `PageScrollPhysics` never moves more than one page per flick.
+
+**`depthOverlay`**: one controller value `p` drives the page, scrim and sheet. On iOS-styled apps, check `showCupertinoSheet` (Flutter 3.29+) first, because it already recedes the previous route. Hand-roll it when you need the spring, a custom sheet, or interruption that keeps velocity.
+
+```dart
+late final p = AnimationController.unbounded(vsync: this);     // 0 closed … 1 open
+final openSpring = springOf(.45), closeSpring = springOf(.32), fadeSpring = springOf(.18);
+
+void setOpen(bool open, {double? velocity}) {
+  final reduce = MediaQuery.of(context).disableAnimations;
+  p.animateWith(SpringSimulation(reduce ? fadeSpring : open ? openSpring : closeSpring,
+      p.value, open ? 1 : 0, velocity ?? p.velocity));         // p.velocity: a close mid-open reverses, no jump
+}
+// drag-to-dismiss on the sheet: p.value -= d.primaryDelta! / sheetH; on end,
+// setOpen(p.value - d.velocity.pixelsPerSecond.dy / sheetH * tau > .5, velocity: -d.velocity.pixelsPerSecond.dy / sheetH)
+
+AnimatedBuilder(animation: p, builder: (context, _) {
+  final q = p.value.clamp(0.0, 1.0), reduce = MediaQuery.of(context).disableAnimations;
+  return Stack(children: [
+    const ColoredBox(color: Colors.black, child: SizedBox.expand()),   // shows as a rim when the page shrinks
+    Transform.translate(offset: Offset(0, reduce ? 0 : 12 * q),
+      child: Transform.scale(scale: reduce ? 1 : 1 - .06 * q, alignment: Alignment.topCenter,
+        child: ClipRRect(borderRadius: BorderRadius.circular(reduce ? 0 : radius + 6 * q), child: page))),
+    IgnorePointer(ignoring: q == 0, child: GestureDetector(onTap: () => setOpen(false),
+      child: ColoredBox(color: Colors.black.withValues(alpha: .38 * q), child: const SizedBox.expand()))),
+    Align(alignment: Alignment.bottomCenter, child: Transform.translate(
+      offset: Offset(0, reduce ? 0 : (1 - p.value) * (sheetH + 40)),
+      child: Opacity(opacity: reduce ? q : 1, child: sheet))),
+  ]);
+})
+```
+Dispose both controllers. The page stays critically damped (ratio 1), because a receding page that bounces past .94 reads as a glitch. Put the sheet in a `Semantics(scopesRoute: true, ...)` and give the scrim a dismiss label. Verify with `matchesGoldenFile` at `p` = 0, .5 and 1, plus a widget test that calls `setOpen(false)` halfway and checks `p.value` never jumps between pumps.
+
 ## Text segmentation + stagger order  *(techniques.md §1)*
 
 ```dart
@@ -431,3 +494,5 @@ Draw-ins (a `TweenAnimationBuilder` fill or line) wait by stretching the duratio
 
 ## Verifying Flutter motion
 Hot-reload and screenshot, drive via `flutter test` golden frames, or describe the curve/duration choices and confirm against the tokens above. Prefer implicit widgets (`AnimatedScale/Opacity/Switcher`) and `Transform`/`Opacity` over rebuilding layout; gate big travel behind `disableAnimations`.
+
+**Re-trigger test: interruptibility can't be judged from code.** For every motion the user can trigger again mid-flight (a tab bounce, an error shake, a toggle, an expander), write a widget test. Trigger it, `pump` halfway through, trigger it again, then `pump(16ms)` twice. Read the animated value (`tester.widget<Transform>(…)`, or the controller through a test key) on each frame, and assert the step across the re-trigger is no bigger than the steps before it. The usual failure is `controller.forward(from: 0)` on every trigger: the value snaps back to its start. Fix it with `forward()` (it retargets from the current value), or restart only when `!controller.isAnimating`. A one-shot draw-in that only plays on mount needs no test.

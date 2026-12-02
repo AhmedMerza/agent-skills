@@ -22,7 +22,9 @@ that judgement. It has opinions, backs them with measurements, and proves them w
 Not generic taste, and not the CSV stock. Judge and propose against these, in this order:
 
 1. **The app's own `DESIGN.md`**, if a previous run wrote one. It is the standing decision;
-   critique drift from it rather than re-litigating it, unless the user is unhappy with it. A
+   critique drift from it rather than re-litigating it, unless the user is unhappy with it. It
+   counts as an identity only if it sets palette, type scale and spacing; a feature spec named
+   `DESIGN.md` (one screen's rules) is not one, and the app still has no deliberate identity. A
    `DESIGN.md` headed "House default — not chosen by the user yet" is not a decision: critique it
    like any other look. A user-chosen one that now measures `weak` on two or more rows is flagged
    in "needs your yes" (one line, the rows that failed); it is not overridden page by page.

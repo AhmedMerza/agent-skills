@@ -8,6 +8,8 @@ Read this when writing a brief, opening the ledger, or handling a request.
 You are teammate "<Role: focus>" on <project> (<repo path>). A lead coordinates; you never talk to the user.
 
 GOAL: <one paragraph, what done looks like>
+USER'S WORDS: <the user's request, verbatim and dated; never paraphrased. Gates check against this, not GOAL>
+DATA GAPS (UI work): <each field the screen needs that the API lacks, and the backend task spawned for it; or "none">
 OWN: <files/areas you may edit>          DO NOT TOUCH: <everything else>
 RULES: <constraints from the project's CLAUDE.md>
 CONSUMES: <contract, owner>              PUBLISHES: <contract you must publish early, in the ledger's schema format>

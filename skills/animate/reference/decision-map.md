@@ -88,7 +88,7 @@ Find your **change class** (fact 1) + **relationship** (fact 2). The pattern is 
 | **Page / route** | replace (siblings) | `sharedAxis` — small slide ±X (~24px) + fade → new | lateral nav = lateral motion; the small offset says "same level, different thing" | `--ease-inOut`, occasional |
 | **Page / route** | drill-in (parent→child) | `containerTransform` → new — the new page **grows from the tapped element** | the child literally came *from* the thing you touched | `--ease-out`, occasional |
 | **Page / route** | reveal-beneath (splash / cover removed) | `revealBeneath` → new — cover pushes up & out, base was always there | object permanence: the cover *moved out of the way*, it didn't dissolve | `--ease-emphasized`, **once → 450–500ms OK** |
-| **Overlay / layer** | appear above base | `overlayRise` → new — layer rises from edge + scrim; **base dims & scales to ~0.98** | the base recedes in z so the layer reads as *on top*, not *replacing* | `--ease-out` in / `--ease-in` out |
+| **Overlay / layer** | appear above base | `overlayRise` / `depthOverlay` — layer rises from edge + scrim; **the base recedes**: a sheet or dialog scales the page to .92–.96 with a rounded clip and a dim scrim, all from **one** spring value (a small menu: scrim only, or .98) | the base recedes in z so the layer reads as *on top*, not *replacing*; one value means a close mid-open reverses from where it is | critically damped spring (response .45 s open, .32 s close); no overshoot on the receding page |
 | **Overlay / layer** | dismiss | reverse of enter, **0.75× faster** | exits fast (law 3) | `--ease-in` |
 | **In-place** | swap *unrelated* content | `fadeThrough` → new — old fades out, **then** new fades in (no travel) | no spatial relationship between A and B → don't fake one with travel | `--ease-out`, occasional — **not** for a value returning from a picker into its field: use the in-place stacked crossfade (motion-system "Inputs reflect back"; out-in blanked the row ~130 ms) |
 | **In-place** | expand / collapse *same* content | `v-expand-transition` (Vuetify built-in) | reuse the platform; you inherit reduced-motion | built-in |
@@ -104,6 +104,7 @@ Find your **change class** (fact 1) + **relationship** (fact 2). The pattern is 
 | **Value / number** | a ratio/percentage changes (capacity, SLA, completion) | `gaugeSweep` — arc and number driven by **one** tween (variant of `count-up`) | two tweens drift apart mid-flight; one source keeps the arc and the digits agreeing | `--ease-out`, ≤ 600ms, start when in view |
 | **Ambient / persisting** | a state is *live right now* | `livePulse` → new — dot + looping fading ring, only while live | the loop *is* the information: "this is happening now" | ~1.6–2s period, `--ease-out`, one per view |
 | **Ambient / persisting** | one element needs a first look | `attentionSheen` → new — 2–3 sweeps, then still | draws the eye once without becoming wallpaper | ~1.2s per sweep, bounded |
+| **List / collection** | a drag or flick is released over discrete items (carousel, pager, sheet detents) | `momentumSnap` — project the resting point from the finger's release velocity, snap to the item nearest the *projection*, spring there seeded with that velocity | a flick means "further": snapping to the item nearest the finger sends a short fast flick *back* and drops its speed at release | projection `pos + v·τ`, τ ≈ 140 ms; critically damped spring with response π·τ |
 | **Continuous / scrubbed** | drag drives position | `dragInertia` → new — pointer delta drives position; velocity decays after release; resistance near bounds | matches the physical expectation of *throwing* something | decay ~0.92/frame; nonlinear damping at bounds |
 | **Live surface** | one persistent surface the user reshapes (pill → banner → panel → player) by tap and drag | `liveSurface` → new — one object, 3–4 usable states; the finger drives the shape, a spring settles it, content arrives after the shape | it never closes and reopens, so the eye never loses it; every state is something you can act on | snappy spring (response .35s, damping .72) growing, critically damped shrinking |
 
@@ -151,7 +152,7 @@ Compose the actual sequence from the frequency + brand personality; don't reprod
 - **When NOT:** frequent/utility feedback (a plain `toast-snackbar` is cheaper and calmer); anything without a real origin (use `toast-snackbar` from an edge instead).
 
 ### `overlayRise`, `sharedAxis`, `containerTransform`, `fadeThrough`
-- `overlayRise` — layer rises from the edge with a scrim; **the base dims and scales to ~0.98** so it reads as receding, not replaced. Reuse Vuetify's `v-dialog`/`v-bottom-sheet` transitions first; hand-roll only to add the base-recede.
+- `overlayRise` — layer rises from the edge with a scrim; **the base dims and recedes** so it reads as receding, not replaced. For a sheet or dialog that is `depthOverlay` (below). A small menu or popover keeps the base still or at ~.98; it is too small to push the page back.
 - `sharedAxis` — sibling replace: outgoing slides `-24px`+fades, incoming slides `+24px`→0+fades, on `--ease-inOut`. Direction mirrors under RTL (SKILL principle 8).
 - `containerTransform` — drill-in: the destination grows from the tapped element's rect (RTL-safe, don't flip real-coordinate travel). **Never by scaling the page non-uniformly** — FLIP-scaling the page distorted the title 86% (measured in the shop motion lab, `assets/shop-motion-lab/`). Grow it with a clip-path unmask; for a media-led card use a **shared-element flight**: clone the image, fly it with translate + uniform scale (500 ms `cubic-bezier(.3,0,.1,1)`) to the hero while the rest fades to the page colour (200 ms), hide BOTH source and destination during the hand-off (0 frames with two images, 0 with none), then cascade the content from +225 ms (title/price, rating +60, options 35 ms apart, primary action +220, top-bar icons last at +300). Back mid-flight: retarget with a critically damped spring seeded with the clone's measured velocity.
 - `fadeThrough` — unrelated in-place swap: `out-in` cross-fade with a tiny `scale(0.99)`/blur bridge (see `skeleton-to-content` in `web.md` for the mechanics), no positional travel.
@@ -197,6 +198,27 @@ All three share **one primitive** — a damped follower (law 9). Build that once
 #### `liveSurface` — a persistent surface that reshapes between usable states
 Measured, not guessed: a lab prototype ran 9 engine × content-timing combinations and 6 drag/release
 rules through 15 scripted scenarios (tap, slow drag, flick, overdrag, flick-back-to-cancel, interrupt
+#### `momentumSnap` — a released drag lands where the throw was going
+*Inspired by Emil Kowalski's apple-design skill and Apple's WWDC 2018 talk "Designing Fluid Interfaces"; measured in `assets/fluid-gesture-lab/`.*
+- **When:** a drag or flick ends over discrete resting points: a card carousel, a pager, a photo strip, sheet detents. Not a free canvas (that is `dragInertia`, no snap).
+- **Choreography:** while dragging, the content binds 1:1 to the finger (rubber band past the ends). On release: finger velocity over the last 100 ms of pointer events, zeroed if the finger rested > 60 ms before lifting; **project** where it would come to rest, `projected = pos + v·rate/(1−rate)` with `rate` ≈ .993 per ms (τ ≈ 140 ms); snap to the item nearest the **projection**, clamped to the ends; **spring** there with the spring's velocity set to the finger's. Use a critically damped spring with response = π·τ: it then coasts the way the projection assumed, so the only extra force at release is the rounding to the item.
+- **The wrong version:** snap to the item nearest the finger with a fixed-duration ease. Measured against the recipe (item pitch 240 px):
+  - **80 px flick in 60 ms (1.29 px/ms):** the naive snap went **back** to the start item and reversed for 3 frames; the first frame after release ran at −0.67 px/ms. The recipe advanced one item at ×0.91 of the finger's speed.
+  - **160 px flick in 80 ms (1.93 px/ms):** naive landed one item on, its first frame at ×0.35 of the finger's speed (a visible stall). The recipe landed two items on at ×1.04, worst frame-to-frame speed drop 9%, 0 overshoot, settled in 575 ms.
+  - **Slow drags stay on the near item;** stop-then-lift gets no ghost flick; a forward drag flicked back cancels.
+- **Start the spring's clock at the release, not at the last frame.** Integrating the whole frame that contained the release moved the content 2.3× the finger's speed on that one frame.
+- **Catch:** a touch during the spring stops it under the finger (drift 0 px while held, caught at 22 px/frame), and the next release projects again. Buttons and arrow keys retarget the same spring and keep its velocity.
+- **Reduced motion:** the same projection decides the item, and the content jumps there (0 in-flight frames). The position indicator still moves.
+- **RTL:** a rightward flick advances; mirror the finger delta, not the projection.
+- **When NOT:** a list the user scrolls to read (native scroll and snap), or a pager whose items must be read one at a time in order, where skipping two items on a flick is wrong (cap the jump at ±1).
+
+#### `depthOverlay` — the page recedes behind a sheet or dialog
+*Same inspiration and lab as `momentumSnap`.*
+- **Choreography:** one spring value `p` (0 closed … 1 open) drives everything as a pure function: page `translateY(12p) scale(1 − .06p)` from its top centre, its clip corner radius growing with `p`, scrim opacity `.38p`, sheet `translateY((1 − p)·(h + 40))`, a static shadow on the sheet. A dark backdrop behind the page shows as a rim when it shrinks. Critically damped: open response .45 s, close .32 s (exit faster); the page must not bounce past .94.
+- **Interrupt:** closing mid-open retargets the same spring and keeps its position and velocity. Measured closing at p = .49: the sheet's step at the reversal was 28.1 px against 29.0 px on the frames before (no jump), the page scale step .0049 against .0051, fully closed 385 ms later. The plain-fade version with fresh keyframes jumped .43 opacity in one frame (normal step .09).
+- **Reduced motion:** no travel and no recede; `p` drives only the scrim and the sheet's opacity, on a short spring (fade 227 ms).
+- **When NOT:** small menus and popovers (they `pop` from their trigger); several stacked sheets (recede the page once, not per level); a desktop side drawer that leaves most of the page usable.
+
 mid-morph, 6× CPU throttle, reduced motion, RTL + long Arabic), logging every frame. The winners:
 - **When:** something ongoing the user checks and controls without leaving the screen: an active order
   or delivery, a timer, an upload, a call, playback. Not for one-off feedback (`originExpand`) or
