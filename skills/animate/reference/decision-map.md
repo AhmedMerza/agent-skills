@@ -37,7 +37,13 @@ Laws 1–8 govern **discrete** state changes (*"X went from A to B"*) — that's
    | occasional | **≤ 350ms** | light only | ≤ 5 items |
    | once-per-launch / rare | **≤ 500ms** | yes, expressive | yes |
 
-3. **Enter slow, exit fast.** Exit ≈ **0.75×** the entrance duration. Nobody needs to track what's leaving.
+3. **Enter slow, exit fast.** Nobody needs to track what's leaving. Two cases, two speeds:
+   - **The same element going back** (a sheet closing, a menu folding, a card collapsing): it plays its
+     entrance in reverse along the same path, at **≈0.75×** the entrance duration, so the eye can follow it
+     home. If it's spring-driven, use a stiffer close spring (e.g. response .32 s vs .45 s open), and a
+     close mid-open reverses from the current value and velocity.
+   - **An old view being replaced** (tab switch, filtered list, route change): it just clears the stage. It
+     uses the `exit` token in [motion-system.md](motion-system.md), **2–3× faster** than an entrance, all together.
 4. **Overshoot encodes tone** (the tone rule, below).
 5. ⚙️ **Doherty / responsiveness.** The animation must *start* within ~100ms of the trigger, regardless of total length. Delay content *inside* the motion, never the start.
 

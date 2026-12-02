@@ -74,7 +74,7 @@ What keeps this calm is small travel and long decelerating eases, not stillness.
 | `enter-content` | 550 ms, `cubic-bezier(.22,.61,.36,1)` (power3.out); from `y 8–14, opacity 0` | 550 ms `Curves.easeOutCubic` | text blocks, rows, toolbar items, nav items |
 | `enter-title` | 850 ms, `cubic-bezier(.165,.84,.44,1)` (power4.out); each char from `yPercent 115, rotate 6°` inside an overflow clip, 22 ms apart | 850 ms `Curves.easeOutQuart` | page title only (one per page) |
 | `pop` | 320–500 ms, back-out overshoot 1.5–2.2; from `scale .86–.94` at the trigger's origin | `Curves.easeOutBack` | popovers, menus, modals, toasts, icon press |
-| `exit` | 150–220 ms, `cubic-bezier(.55,.085,.68,.53)` (power2.in); all together, **no stagger** | `Curves.easeInQuad` | anything leaving; 2–3× faster than its entrance |
+| `exit` | 150–220 ms, `cubic-bezier(.55,.085,.68,.53)` (power2.in); all together, **no stagger** | `Curves.easeInQuad` | an old view being replaced; 2–3× faster than its entrance. An element going back the way it came (a sheet closing, a menu folding) reverses its entrance at ≈0.75× instead: decision-map law 3 |
 | `move` (FLIP) | 550 ms, `cubic-bezier(.645,.045,.355,1)` (power3.inOut) | `Curves.easeInOutCubic` | re-layout after filter/sort/reorder |
 
 **Data** (starts 150–500 ms after its card):
