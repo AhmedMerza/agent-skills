@@ -26,8 +26,16 @@ This skill is the **executor + ideator**, and it owns motion end to end — the 
 7. **Accessible — and keep the state legible.** Honor `prefers-reduced-motion` (web) / `MediaQuery.disableAnimations` (Flutter): keep opacity/color, drop large positional motion. Crucially, reduced-motion must still *communicate the change* — if motion is the only thing signalling a state (success morph, toggle, count change), keep a non-motion cue (color/opacity/icon swap, an instant value update), don't just delete the animation and leave nothing.
 8. **Direction-aware (RTL).** If the app supports RTL (e.g. Arabic/Hebrew), vertical travel and scale are direction-agnostic, but **horizontal travel flips under RTL** — mirror the X sign (`:dir(rtl)` / `getComputedStyle().direction` on web, `Directionality.of(context)` on Flutter). Don't flip travel computed from real coordinates (`getBoundingClientRect`/`localToGlobal`/`Hero`) — it's already correct. See the references for recipes. When only part of an element scales (a field's background but not its text), align the edge its `transform-origin` sits on — the inline-start edge — or the hand-off jumps in RTL (measured 70 px).
 9. **Cheap.** Animate `transform`/`opacity` only on web (GPU, no layout). On Flutter prefer `Transform`/`Opacity`/implicitly-animated widgets over rebuilding layout.
-10. **Continuous drivers never bind 1:1.** Motion driven by a *continuously-varying input* — scroll position, pointer coordinates, a drag delta — is a different animal from a discrete A→B change: there is no start, no end, and no duration to budget. Two rules bind it. **(a)** Always route the input through a **damped follower** (chase the target a fraction of the remaining distance each frame) — raw binding reads as mechanical and reproduces every jitter in the input device. **(b)** Easing curves are meaningless here: a bezier maps *time*→progress, and the user owns time, so the shaping lives entirely in the damping. And under reduced motion you **unbind the driver** rather than shorten it — there's no state change to communicate, so snap to the settled value and stop tracking. This class is heavily gated: see the continuous restraint gate in the decision map, because scroll/pointer effects are hero vocabulary and this skill is subtle by default.
+10. **Continuous drivers never bind 1:1.** Motion driven by a *continuously-varying input* — scroll position, pointer coordinates, a drag delta — is a different animal from a discrete A→B change: there is no start, no end, and no duration to budget. Two rules bind it. **(a)** Always route the input through a **damped follower** (chase the target a fraction of the remaining distance each frame) — raw binding reads as mechanical and reproduces every jitter in the input device. **(b)** Easing curves are meaningless here: a bezier maps *time*→progress, and the user owns time, so the shaping lives entirely in the damping. And under reduced motion you **unbind the driver** rather than shorten it — there's no state change to communicate, so snap to the settled value and stop tracking. This class is heavily gated: see the continuous restraint gate in the decision map, because scroll/pointer effects are hero vocabulary and this skill is subtle by default. **Exception — the value under the finger binds 1:1.** A slider thumb, drag handle or scrubbed number is not decoration: routed through a follower it trailed the finger by 19 px median (up to 78 px) and took 176–193 ms to catch up on press; bound 1:1 it stayed within 1.5 px. Only what decorates the value (a stretch, glow, parallax layer) goes through the follower. See `holdToDelete` / `valueBubble` in the decision map.
 11. **Reuse the platform's transitions before hand-rolling.** Vuetify 3 already ships `v-expand-transition`, `v-fade-transition`, `v-scroll-x/y-transition`, and a `transition` prop on `v-dialog`/`v-menu`/`v-snackbar`/etc. Reach for those first — they keep motion consistent with the rest of the app and you inherit reduced-motion plumbing. Hand-roll a `<Transition>`/WAAPI combo only when the built-in can't express the choreography (overshoot, travel, secondary reaction). On Flutter the equivalent is implicit widgets (`AnimatedScale/Opacity/Switcher`, `Hero`) before custom `AnimationController`s.
+12. **Motion never substitutes for operational status.** A spinner says only “waiting”; it does not
+    explain a batch, import, sync, generation, or multi-request action. The still UI (owned by
+    `ui-polish`) must name the current phase and show real progress when known. Animate transitions
+    between those truthful states: the progress value advances, completed counts update, partial
+    results enter, and the final success/partial/nothing-to-do/error summary replaces the pending
+    state. Do not loop decorative motion to imply progress, invent a percentage, restart the whole
+    entrance on every update, or delay state updates for choreography. Reduced motion must retain
+    the same words, values, counts, and final outcome.
 
 ## Build mode and the house motion system (app-wide defaults)
 
@@ -203,7 +211,11 @@ Each combo has a full Vue and Flutter recipe in the references. Pick and adapt; 
 | **marquee** *(showcase)* | logo / partner / integration strip on a presentational page | two copies of a track loop sideways, soft masked edges, pause on hover; still wrapped row under reduced motion |
 | **spotlight-card** *(showcase)* | feature cards on a presentational page | a soft glow and a 1px lit border follow the mouse; mouse-only, gone under reduced motion |
 | **border-beam** *(showcase)* | the one primary CTA on a presentational page | a light runs round the edge a few laps when scrolled into view, then fades out for good |
+| **momentum-snap** | a drag/flick released over discrete items (carousel, pager, sheet detents) | project the rest point from the finger's release velocity → snap to the item nearest the *projection* → spring there seeded with that velocity; **indicator dot follows** |
+| **depth-overlay** | a sheet or dialog opens | the page recedes (scale ~.94, rounded clip) under a scrim as the sheet rises, all from **one** spring value so a close mid-open reverses cleanly |
 | **theme-reveal** | light/dark (or any whole-page skin) switch | the new theme **expands as a circle from the toggle** via the View Transitions API — causality for a whole-page change |
+
+`momentum-snap` and `depth-overlay` (inspired by Emil Kowalski's apple-design skill) are measured in `assets/fluid-gesture-lab/`; recipes are in the decision map, `web.md` and `flutter.md`.
 
 Rows marked *(showcase)* live in [showcase.md](reference/showcase.md) and are for **presentational surfaces only** (hero, welcome/landing page, marketing section) — read that file only when the target is one. Before building any combo, **grep the project for an existing component** that already implements it (e.g. `MagicMarquee`, `MagicCard`, a `components/magic/` dir) and reuse it.
 
@@ -211,12 +223,8 @@ Ambient loops (`live-pulse`, `attention-sheen`) are a different class from every
 
 Default intensities: spring `{ stiffness: 300, damping: 20 }` (snappy) or Apple-style `{ duration: 0.45, bounce: 0.2 }`. Overshoot CSS: `cubic-bezier(0.34, 1.56, 0.64, 1)`. Strong ease-out: `cubic-bezier(0.23, 1, 0.32, 1)`. Flutter: `Curves.easeOutBack` (overshoot), `Curves.elasticOut` (bouncy, use sparingly), `Curves.fastOutSlowIn` (movement).
 
-| **momentum-snap** | a drag/flick released over discrete items (carousel, pager, sheet detents) | project the rest point from the finger's release velocity → snap to the item nearest the *projection* → spring there seeded with that velocity; **indicator dot follows** |
-| **depth-overlay** | a sheet or dialog opens | the page recedes (scale ~.94, rounded clip) under a scrim as the sheet rises, all from **one** spring value so a close mid-open reverses cleanly |
 ## References
 - [House motion system](reference/motion-system.md) — **the default for every built surface**: three-level cascade, tokens (web + Flutter curves), data, interaction, navigation, overlays, feedback, hard constraints. Read it first.
-`momentum-snap` and `depth-overlay` (inspired by Emil Kowalski's apple-design skill) are measured in `assets/fluid-gesture-lab/`; recipes are in the decision map, `web.md` and `flutter.md`.
-
 - [Motion decision map](reference/decision-map.md) — **the judgment layer**: 7 context facts + 12 laws (8 for discrete changes, 4 for continuous drivers) + change→pattern table that picks *which* motion and *why*. Consult in step 3.5, before proposing.
 - [Motion modifiers](reference/techniques.md) — **orthogonal knobs** that layer onto a combo you've already picked (stagger order, velocity-derived distortion, two-config springs, second-beat decoupling, proximity falloff). Consult *after* the combo is chosen, never instead of choosing one. Zero modifiers is the right answer for most targets.
 - [Showcase effects](reference/showcase.md) — Marquee, spotlight card, border beam (ported from Magic UI). **Presentational surfaces only**; read when the target is a hero/landing/welcome page, never for working UI.
@@ -233,7 +241,10 @@ Default intensities: spring `{ stiffness: 300, damping: 20 }` (snappy) or Apple-
 - [ ] Duration fits frequency (faster for frequent; under 300ms for micro).
 - [ ] Only `transform`/`opacity` (web) / cheap implicit widgets (Flutter).
 - [ ] `prefers-reduced-motion` / `disableAnimations` handled — and for **continuous** motion that means the driver is *unbound* and the property snapped to its settled value, not just a shorter scrub.
-- [ ] If driven by scroll/pointer/drag: passed the **continuous restraint gate**; routed through a damped follower (no 1:1 binding, no bezier on the scrub); scrubs correctly **backwards** and at speed.
+- [ ] If driven by scroll/pointer/drag: passed the **continuous restraint gate**; routed through a damped follower (no 1:1 binding except the value under the finger — thumb, handle, scrubbed number; no bezier on the scrub); scrubs correctly **backwards** and at speed.
 - [ ] If it loops: it's tied to a **live state** (stops when the state ends) or **bounded** (2–3 runs, then still); one looping thing per view; reduced-motion shows the static state.
+- [ ] Long-running and multi-item actions do not rely on motion alone: phase text, real progress or
+      honest indeterminate status, partial-result counts, and a terminal outcome remain legible
+      with reduced motion. Progress updates do not replay the page entrance.
 - [ ] Interruptible where it must be: state toggles / retargetable travel use CSS transitions or GSAP (`overwrite: 'auto'`)/springs (no restart-from-zero keyframes); one-shot bursts may use remounted keyframes.
 - [ ] Wiring verified from frames/code (fires, origin, RTL, secondary reaction, reduced-motion); **feel** handed to the user to confirm live — not claimed from screenshots. On a feature branch.

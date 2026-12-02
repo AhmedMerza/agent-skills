@@ -67,7 +67,7 @@ Laws 1–8 govern **discrete** state changes (*"X went from A to B"*) — that's
 
 **These apply only when the driver is continuous** — scroll position, pointer coordinates, a drag delta. Continuous motion is not a state change with a beginning and an end; it's a value being *tracked*. Most of Step B assumes a discrete A→B and simply doesn't bind here (there is no "exit", no "tone", no duration to budget). These four replace it.
 
-9. **Never bind a continuous input 1:1.** Route scroll/pointer/drag through a **damped follower** — each frame, move the rendered value a fraction of the way toward the raw input, or drive it with a spring. Raw binding reads as mechanical and faithfully reproduces every jitter in the input device. A catch-up factor of ~0.08–0.15 per frame is the usual starting point. *This is the single most-repeated idea in the reference material and the one that most separates "scroll effect" from "physical".*
+9. **Never bind a continuous input 1:1.** Route scroll/pointer/drag through a **damped follower** — each frame, move the rendered value a fraction of the way toward the raw input, or drive it with a spring. Raw binding reads as mechanical and faithfully reproduces every jitter in the input device. A catch-up factor of ~0.08–0.15 per frame is the usual starting point. *This is the single most-repeated idea in the reference material and the one that most separates "scroll effect" from "physical".* **Carve-out — the value under the finger binds 1:1.** On a value control (slider thumb, its fill, the readout over it) the follower is a defect: a 0.15 follower left the thumb 19 px (p50) and up to 78 px behind the finger and took 176–193 ms to land under it; a bubble following a 1:1 thumb sat 9–15 px off (max 60). Only *decoration* derived from the input (a velocity stretch, a glow) goes through the follower (`assets/micro-interaction-lab/`).
 10. **Scrubbed motion is reversible and stateless.** The rendered value must be a pure function of the driver's *current* position, so scrolling back up retraces exactly. Never fire a one-shot keyframe off a scroll threshold that can't un-fire — that is precisely why most scroll effects break when the user scrolls backwards.
 11. **Easing curves don't mean what they mean elsewhere.** A `cubic-bezier` maps **time** → progress. When position is the driver, *the user controls time*, so a bezier on the scrub itself is meaningless. All the shaping you want lives in the **damping** (how fast the follower catches up), not in an easing function. Ease the follower; never ease the scrub.
 12. ⚙️ **Reduced-motion means UNBIND the driver, not shorten it.** Law 8's "keep the cue, drop the transform" has no meaning here — there's no state change to communicate, so there's no cue to preserve. Snap the property to its resting/settled value and **stop tracking entirely**. A faster parallax is still parallax.
@@ -112,6 +112,9 @@ Find your **change class** (fact 1) + **relationship** (fact 2). The pattern is 
 | **Ambient / persisting** | one element needs a first look | `attentionSheen` → new — 2–3 sweeps, then still | draws the eye once without becoming wallpaper | ~1.2s per sweep, bounded |
 | **List / collection** | a drag or flick is released over discrete items (carousel, pager, sheet detents) | `momentumSnap` — project the resting point from the finger's release velocity, snap to the item nearest the *projection*, spring there seeded with that velocity | a flick means "further": snapping to the item nearest the finger sends a short fast flick *back* and drops its speed at release | projection `pos + v·τ`, τ ≈ 140 ms; critically damped spring with response π·τ |
 | **Continuous / scrubbed** | drag drives position | `dragInertia` → new — pointer delta drives position; velocity decays after release; resistance near bounds | matches the physical expectation of *throwing* something | decay ~0.92/frame; nonlinear damping at bounds |
+| **Destructive, recoverable** | remove an item without a modal | `holdToDelete` → new — press-and-hold sweeps a fill across the button and turns its label red, the lid lifts, the letters fall away and the button becomes its own Undo | holding is the confirmation, so no dialog; the Undo appears where the eye already is | 900 ms linear fill; 1 s fall; no overshoot anywhere (tone) |
+| **Long-running transfer** | bytes stream in, then the server finishes | `uploadProgress` → new — one displayed value drives a big % and the bar; at the end the bar thickens, a blob lifts off, shrinks to a dot (the server phase) and stretches into the ✓ | progress, the phase change and the outcome each read once, in one object | follower .2/frame; the reference's beats ×0.6, shrink ×3 when done arrives |
+| **Value / number** | the user drags a value (slider) | `valueBubble` → new — thumb and bubble 1:1 with the value; bubble pops in on press, digits roll per changed column, the thumb trails a teardrop with speed | the readout must sit over the thumb and never show a number that is not the value | in 140 ms from .6, out 100 ms; roll 120 ms from 45%, snap when busy |
 | **Live surface** | one persistent surface the user reshapes (pill → banner → panel → player) by tap and drag | `liveSurface` → new — one object, 3–4 usable states; the finger drives the shape, a spring settles it, content arrives after the shape | it never closes and reopens, so the eye never loses it; every state is something you can act on | snappy spring (response .35s, damping .72) growing, critically damped shrinking |
 
 > The **Continuous / scrubbed** rows (`scrollScrub`, `pointerParallax`, `dragInertia`) are all gated by **Step B2's continuous restraint gate** first, and the **Ambient** rows by the ambient rules in Step D. On an operational surface the correct output is "none" — don't route into these rows just because the target happens to scroll.
@@ -201,9 +204,6 @@ All three share **one primitive** — a damped follower (law 9). Build that once
 - **When NOT:** anything with a small fixed item count where plain buttons are clearer and reachable; **always** keep a non-drag path (buttons/keyboard) — drag-only is an accessibility dead end.
 
 
-#### `liveSurface` — a persistent surface that reshapes between usable states
-Measured, not guessed: a lab prototype ran 9 engine × content-timing combinations and 6 drag/release
-rules through 15 scripted scenarios (tap, slow drag, flick, overdrag, flick-back-to-cancel, interrupt
 #### `momentumSnap` — a released drag lands where the throw was going
 *Inspired by Emil Kowalski's apple-design skill and Apple's WWDC 2018 talk "Designing Fluid Interfaces"; measured in `assets/fluid-gesture-lab/`.*
 - **When:** a drag or flick ends over discrete resting points: a card carousel, a pager, a photo strip, sheet detents. Not a free canvas (that is `dragInertia`, no snap).
@@ -225,6 +225,9 @@ rules through 15 scripted scenarios (tap, slow drag, flick, overdrag, flick-back
 - **Reduced motion:** no travel and no recede; `p` drives only the scrim and the sheet's opacity, on a short spring (fade 227 ms).
 - **When NOT:** small menus and popovers (they `pop` from their trigger); several stacked sheets (recede the page once, not per level); a desktop side drawer that leaves most of the page usable.
 
+#### `liveSurface` — a persistent surface that reshapes between usable states
+Measured, not guessed: a lab prototype ran 9 engine × content-timing combinations and 6 drag/release
+rules through 15 scripted scenarios (tap, slow drag, flick, overdrag, flick-back-to-cancel, interrupt
 mid-morph, 6× CPU throttle, reduced motion, RTL + long Arabic), logging every frame. The winners:
 - **When:** something ongoing the user checks and controls without leaving the screen: an active order
   or delivery, a timer, an upload, a call, playback. Not for one-off feedback (`originExpand`) or
@@ -267,6 +270,67 @@ mid-morph, 6× CPU throttle, reduced motion, RTL + long Arabic), logging every f
   "songs 7"); media transport controls are not mirrored.
 - **When NOT:** more than one at a time on a screen; anything whose content needs scrolling text.
 - **Reference + harness:** `assets/live-surface-lab/` — `index.html` (defaults = these winners, every variant a query param) and `run.mjs` (the scenarios and per-frame scoring). Rerun it when tuning a new surface.
+
+#### Micro-interactions from a reference — hold-to-delete, upload progress, value bubble
+
+> **When the user hands you a reference for an interaction, its look and its timing are the spec. Measurements fix
+> its flaws; they never replace its moves.** Judging by eye failed three rounds ("not the same", "better but still not
+> the same"). The method that converged:
+> 1. **Spec from the reference's frames.** Pick 6–10 key moments; normalise every frame to the reference's visible
+>    screen; measure each element's size and position as fractions of that screen (button, label cap height, bar
+>    thickness, disc, box and its border, digits, blob, dot, ✓ size and stroke, the comet's length and taper) and its
+>    time from the trigger. Write it to a `spec-<name>.json`.
+> 2. **Read the speed labels.** Demo reels re-time their footage (this one printed 0.22×, 0.30×, 0.40×, 3.0× on screen).
+>    Real time = footage time × the label. Timed raw, the hold's Undo would arrive at 1.8 s instead of ≈ 1.0 s, the
+>    upload's ending would take 2.9 s instead of ≈ 0.85 s, and the slider's drag would be 4.5× too slow.
+> 3. **Render ours at the reference's aspect and on-screen scale**, snapshot the same moments (real-time offsets from
+>    the same trigger), measure with the same code, and iterate until every size, position and time is within ~10%.
+>    Keep an overlay per moment (reference | ours | 50% blend) and a synced overlay video, where ours is
+>    time-remapped through the same speed labels.
+> 4. Only then fix what a test fails (wrong value on screen, accidental trigger, unreachable Undo, missing keyboard
+>    or reduced-motion path), invisibly in the reference's own scenario.
+> A zoomed or panning camera in the reference is not the UI: compare sizes and relative positions, not where the
+> camera put the element; correct a speed-derived length (the comet) by the camera's zoom.
+
+Measured in `assets/micro-interaction-lab/` (`snap.mjs` snapshots moments, `rec.mjs` records with marks; index.html
+defaults are the winners). Numbers are fractions of the reference's screen (W, H) and REAL milliseconds.
+
+**`holdToDelete`** — one prominent button *(recipe in `web.md`)*
+- **Spec:** button .59W × .25H at x .21W (left edge fixed; the far edge moves), label cap height .067H, icon .096H, lid
+  open −50° and lifted. Fill sweeps in **830 ms** (1×); the label turns red where the fill has passed; the lid lifts at
+  80%. On completion the letters **fly into the bin** in reading order — each hops .1H and dives, shrinking to .3, in
+  160 ms, launched 120…650 ms; the far edge follows them in 583…870 ms; the lid closes at 900; "Undo" fades in from a
+  3 px blur 960…1080 ms and the pill keeps a tint. Measured against the reference: button size/position within 1–7%
+  at all 8 moments, icon and label width within 10% (lid-open frame: icon +30% because the open lid is counted),
+  Undo readable at 1016 ms (reference ≈ 1.1 s).
+- **Fixes (invisible in the reference's scenario):** one clock (the old CSS + timer recipe showed a full bar for 2 s
+  under reduced motion); release drains from the current fill 240 ms; cancel on scroll start, leave, > 10 px drift;
+  Space/Enter hold, Ctrl/Cmd+Z; Undo live from the delete frame, 6 s, paused on hover/focus; the lift's `click` is
+  swallowed (or the button undoes its own delete). Arabic flies per word, never per letter.
+
+**`uploadProgress`** — the drop zone, then a bare stage *(recipe in `web.md`)*
+- **Spec:** dot grid on drag-over only; on drop, no card: a % with digits .214H tall at .25H, an outlined track .11H
+  thick at .92H, the dark bar .13H at 100%. **Reel-faithful: the % is the readout; the bar fills from ~83%** — the track
+  stays an empty outline while the % climbs (71% over an empty track), then the bar races in (~150 ms) and follows. Bytes done → the % blurs out (≈ 480 ms) and the thick bar waits (with a
+  small "Processing…" line — the reference shows nothing). Done → the bar's end swells to .28H (216 ms), a
+  .154H × .24H oval detaches at 315 ms, rises and shrinks to a dot at (bar end − .057W, .24H) by 567 ms, the dot
+  stretches into the ✓ (.13W × .19H, stroke .024H, "/" first) 647…797 ms, hold 50, fade 120 — ≈ 0.85 s in all.
+  Measured: blob, dot and ✓ within 1–11% at every moment; the bar's peak swell 15–22% thinner at two moments.
+- **Fixes:** one displayed value drives bar and number (0 frames apart); never backwards; retry resets in one frame;
+  the drop zone counts enter/leave.
+
+**`valueBubble`** — slider with a rolling readout *(recipe in `web.md`)*
+- **Spec:** disc .235H, filled bar ≈ .06H inside an outlined track of the same height, a white rim where the disc meets
+  the bar; value box .265W × .39H, border .009H, .16H above the disc, digits ≈ .13H; the track fades in (130 ms),
+  then a grey disc appears and darkens. The **comet** is the fill's thick end trailing the thumb through a damped
+  follower (τ 160 ms, from how it decays after the drag stops), a linear wedge from the bar's thickness to the disc's,
+  drawn as ONE black drop with the disc (no rim); it starts .6R past the disc's edge, so a decaying comet leaves the
+  reference's short point at rest, tapering to a point over the empty track.
+  Digits roll full height in 60 ms real (the footage plays at 0.22×). Measured: disc, box, gap and border within 0–7%;
+  comet −20…−31% at its longest moments and the box/disc x positions differ because the reference's camera pans.
+- **Fixes:** thumb and value 1:1; the roll starts 22% in and snaps when a column changes again mid-roll — 0 readable
+  wrong digits in every scenario, RTL and 6× throttle (starting at 0% left 4–8 stale frames per drag).
+
 ---
 
 ## Step E — Worked examples (the reasoning, end to end)

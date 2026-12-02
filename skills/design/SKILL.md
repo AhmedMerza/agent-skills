@@ -149,9 +149,15 @@ Full checklist with thresholds: [reference/critique-checklist.md](reference/crit
    findings feed Direction. A custom Android notification that paints a branded card inside the
    system notification card is execution drift, not an identity problem: keep the system surface
    and send it to `ui-polish`'s Android notification guidance.
+   **Nothing is dropped.** Every finding that Direction/Apply will not fix (page composition, row
+   design, a component's layout) ends as a named follow-up: an issue to file, or a line in the
+   MR's "not covered" list. List them under "Handed off" in the output. Measured 2026-11-22: a
+   critique named "one generic table vocabulary for orders, products and customers", Apply
+   changed only tokens, nothing carried the finding, and the owner found it three days later.
 
-Output: the one-sentence verdict, the eight-row table, the screenshots it is based on, and
-either "keep it" or "worth redirecting — directions next".
+Output: the one-sentence verdict, the eight-row table, the screenshots it is based on (ours and
+the paired reference pages), the "Handed off" list, and either "keep it" or "worth
+redirecting — directions next".
 
 ## 2. Direction — show 2–3, recommend one
 

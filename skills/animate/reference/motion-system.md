@@ -192,7 +192,21 @@ picker result, any content-derived icon), always on, not a per-screen choice:
 **Overlays:** drawer slides from its edge (450–600 ms, expo.out or slight back-out), its sections
 cascade 40–50 ms apart after 80–120 ms; modal and menu `pop` from the button that opened them;
 close is `exit`. A sheet or dialog also **pushes the page back** (`depthOverlay`): page scale .94 + rounded
-clip + scrim .38, with all of it driven by one critically damped spring so a close mid-open reverses with no jump. Toast in `pop` (back-out 1.8), out 250–300 ms, auto-dismiss ~3 s.
+clip + scrim .38, with all of it driven by one critically damped spring so a close mid-open reverses with no jump. Toast in `pop` (back-out 1.8), out 250–300 ms, auto-dismiss ~3 s — **except a toast that carries
+an action (Undo)**: no overshoot after a destructive act, 6 s, paused while hovered or focused, announced via
+`role="status"`; a 3 s Undo toast was gone before a 4.5 s reach (`assets/micro-interaction-lab/`).
+
+**Micro-interactions** (measured frame by frame against a reference reel in `assets/micro-interaction-lab/`;
+real time = the reel's footage × its on-screen speed label; details in the decision map):
+- **Hold-to-delete:** one button; 830 ms linear fill sweep on one per-frame clock, the label turns red where the fill
+  has passed, the lid lifts at 80%; on completion the letters fly into the bin in reading order (160 ms each,
+  launched 120–650 ms; Arabic per word), the far edge follows them in (583–870 ms), Undo fades in from a blur at
+  960–1080 ms in place (live from the delete frame, 6 s, paused on hover/focus, swallow the lift's `click`).
+- **Upload:** a bare stage after the drop: a huge % (.214H digits) over an outlined track; one displayed value drives
+  bar and %; bytes done → the % blurs out and the thick bar waits ("Processing…", small); done → the bar's end
+  swells, a tall oval detaches (315 ms), shrinks to a dot (567 ms) that stretches into the ✓ (647–797 ms), fade.
+- **Value bubble:** thumb and box 1:1; outlined box with digits that roll full height in 60 ms (starting 22% in,
+  snapping when busy: 0 readable wrong digits); the fill's thick end trails the thumb as a comet (follower τ 160 ms).
 
 **State-change feedback** (save, toggle, add, pay): the acted-on thing lands with an overshoot
 (`pop`, 420–550 ms), whatever it hit squashes ~3.5 % for 80 ms, and the related summary number
@@ -234,5 +248,10 @@ bumps (`scale 1.06, y −4`) and flashes the accent for ~900 ms. Error: shake `x
 - RTL: horizontal travel mirrors; meters grow from the start edge.
 
 ## Reference-led calibration
+
+**A reference interaction the user asked for is a spec, not inspiration: its look is the spec, measurements fix its
+flaws, they never replace its moves.** Reproduce every visible move, frame it like the reference, compare side by
+side, then fix only what a test fails (wrong value on screen, accidental trigger, unreachable undo, missing keyboard
+or reduced-motion path, a state the animation delays). Measured the hard way in `assets/micro-interaction-lab/`.
 
 Use [sequence-and-personality.md](sequence-and-personality.md) when matching a reference’s entrance feel. It separates observed behavior, a proposed motion score, runtime checks and user preference. The optional native driver there implements directional roles and explicit region beats; it does not replace an app’s existing motion system.
