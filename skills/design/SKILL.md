@@ -127,7 +127,9 @@ Full checklist with thresholds: [reference/critique-checklist.md](reference/crit
 
 1. **Read the identity as declared.** Theme file, design tokens, font loading, icon set, logo
    assets, any `DESIGN.md`. List every colour the theme declares, light and dark.
-2. **Capture it yourself.** Run the app and screenshot 3–5 representative screens (the landing
+2. **Capture it yourself.** Run the app and screenshot 3–5 representative screens (include the
+   busiest one, e.g. checkout mid-payment with a full cart and any alert showing, with realistic
+   data; an empty demo hides density and overlap failures) (the landing
    or home screen, one list, one detail, one form, one overlay) at phone, desktop and ultra-wide (2560) width, light
    and dark, en and ar. Web: the `browse` skill or the repo's Playwright. Flutter: the app's own
    driver, emulator screencap, or a web build. Do not critique from code alone — a palette is
@@ -138,7 +140,9 @@ Full checklist with thresholds: [reference/critique-checklist.md](reference/crit
    gradients make the declared value a lie.
 4. **Judge eight dimensions** — palette, contrast, dark mode, typography, surfaces and depth,
    imagery and iconography, logo and brand mark, density. Each gets `good` / `weak` / `not nice`
-   with evidence: a number, a screenshot crop, a `file:line`.
+   with evidence: a number, a screenshot crop, a `file:line`. Under palette, also check colour
+   semantics: red/amber appear only for real problems, and no brand or provider colour is used as
+   a status colour (a normal item shown red reads as an alert); `weak` if either fails.
 5. **Say it plainly.** Lead with one sentence a non-designer would agree with on sight:
    "This reads as a default dark dashboard: the purple accent sits 27° from the navy ground, so
    nothing stands out, and four more saturated hues compete with it in the stat row." Then the

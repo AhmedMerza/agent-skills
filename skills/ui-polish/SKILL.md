@@ -100,6 +100,28 @@ Then:
    used a paid or limited attempt, whether the input was kept, and whether retrying will help. The
    user must never be left wondering whether anything is happening. (an AI invoice reader, 2026-12-01:
    47s on "Reading the image…", then an empty form; the user could not tell what happened.)
+   **Transient and persistent chrome (alerts, notices, banners, toasts, header strips) — decide
+   these before the screen's own layout, and stop at the first rule that fails:**
+   - **Notify, then disclose.** An alert is one line of what happened plus one action; tapping it
+     opens the detail on its own page or sheet. Never put item lists, reasons, times or other detail
+     in the alert. When the user says what information staff need ("show what to stop"), that is
+     the content of the detail view, not a request to put it all in the alert; if unsure, build
+     notification → detail and say so. *(a till, 2026-12-03: a "Stop preparation" alert showed
+     items, reason and times inline in a panel over the top half of the Payment screen; the user:
+     "notify them and if they click they can go see the whole thing".)*
+   - **Never cover or push the primary task** (payment keypad, totals, cart, menu grid). Budget:
+     a notification is at most ~1/8 of the viewport height (tablet), docked to a corner or edge,
+     and the primary area keeps its size and position when it appears. Chrome added to *every*
+     screen (a header strip, a persistent bar) needs a written justification and the user's yes
+     before it is built. *(a till: a full-width "Incoming" strip above every screen took menu
+     space and was later removed.)*
+   - **Never interrupt what staff can handle after the current task.** No modal or blocking
+     dialog for it; one notification per event, never stacked or repeated for the same event.
+   - **Colour means status.** Red/amber only for a real problem; brand and provider colours are
+     never status colours (a normal order from a delivery partner is not red). Measure text on
+     its tint, not on white: >= 4.5:1. *(a till: every normal order carried a red "Jahez" chip,
+     so normal orders read as alerts; the alert's red-on-pink text was washed out.)*
+   - **A disabled control says why, in words** beside it. A greyed button with no reason is a bug.
 5. **Answer the page's question with devices, and say what data they need.** Write the one
    question the screen answers, pick its archetype in [screen patterns](reference/screen-patterns.md),
    and replace text with devices (stepper, threshold meter, split well, key figure with comparison,
@@ -125,7 +147,15 @@ Then:
 8. **Look at it before you say done.** Screenshot the screen at 390, 834, 1440 and 2560 wide
    (2560 checks the house-style **Ultra-wide** rule), and in
    Arabic/RTL (web: the `browse` skill or Playwright; Flutter: emulator or golden screenshots).
-   Scan the whole frame once before focusing on the changed element. Compare against the sibling
+   Scan the whole frame once before focusing on the changed element. **Judge the busiest real
+   state, with realistic full data** — checkout mid-payment, a full cart, an order with eight
+   items, the alert present on top of it — not an empty demo. If the demo data is empty or thin,
+   fix the fixtures or say so; a card that looks bare on empty data is not evidence it works.
+   **Visual rubric — open every screenshot and answer each in one line before "done":** (1) does
+   anything cover or push the primary task? (2) does it read at arm's length (type size, contrast
+   measured on its own background)? (3) does each colour mean what it says (red only for
+   problems)? (4) does it need more than a glance — is detail in an alert or on the main screen
+   that belongs behind a tap? (5) does it look like the app's existing kit? Any "no" is a defect. Compare against the sibling
    screen and the house-style proportions, and fix overlap, misalignment, cramped or half-empty
    areas, touch targets under 44 CSS px (web) or 48 dp (Flutter), and fallback icons where a photo belongs. For every
    changed region, measure its boundary against its immediate visual neighbours at each required
@@ -247,4 +277,9 @@ Pick the rows that fit what you actually found — don't pad the table to look t
 - [ ] Reference-led work has paired, same-state evidence for every criticized element; both the computed values and the visible crop agree.
 - [ ] The field → device table exists (step 5) and every non-identifier field maps to a device or has a stated reason. A screen where every value is `Text` / "label: value" is **unfinished**, whatever else passes.
 - [ ] People carry an identity mark, statuses a pill or glyph, times are in words, quantities with a target or remainder are drawn, not printed.
+- [ ] Alerts and banners follow the transient-chrome rules (step 4): one-line notification + one
+      action, detail behind a tap, <= ~1/8 viewport and never over the primary task, no blocking
+      modal, one per event, red/amber only for real problems, disabled controls say why.
+- [ ] Screenshots are of the busiest real state with full data, and the step 8 visual rubric was
+      answered from the opened images.
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.
