@@ -60,8 +60,11 @@ case "${1:-}" in
     name=${2:-$(printf 'step-%03d' $((n+1)))}
     "${ADB[@]}" exec-out screencap -p > "$OUT/$name.full.png"
     read -r sw sh < <(fit1000 "$OUT/$name.full.png" "$OUT/$name.png")
+    # The capture's own width, not `wm size`: that reports the panel's natural
+    # orientation, so a rotated tablet (portrait panel shown landscape) gave
+    # 1600/1000 = 1.6 instead of 2560/1000 and every tap missed.
+    rw=$(python3 -c 'import struct,sys; print(struct.unpack(">I", open(sys.argv[1],"rb").read()[16:20])[0])' "$OUT/$name.full.png")
     rm "$OUT/$name.full.png"
-    rw=$(real_size | cut -dx -f1)
     awk -v r="$rw" -v s="$sw" 'BEGIN{printf "%.6f", r/s}' > "$SCALE_FILE"
     "$0" texts > "$OUT/$name.txt" 2>/dev/null || true
     echo "$OUT/$name.png (${sw}x${sh})"

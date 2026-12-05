@@ -32,7 +32,7 @@ You are the lead. The user gives you a **task** and **teammate roles** in the pr
 
 ## Briefs
 
-Every brief is self-contained and uses the template: goal, owned files, do-not-touch, project rules, contracts, slot, worktree, **definition of done**, **report format**, and the stop rule **"if blocked or ambiguous, stop and report the question — don't guess."**
+Every brief is self-contained and uses the template: goal, **the user's words verbatim** (gates judge against them, not your summary), **data gaps** (a UI brief whose screen needs fields the API lacks also dispatches that backend task; "no backend work" is the user's call, not yours), owned files, do-not-touch, project rules, contracts, slot, worktree, **definition of done**, **report format**, and the stop rule **"if blocked or ambiguous, stop and report the question — don't guess."**
 
 ## Mid-run requests
 

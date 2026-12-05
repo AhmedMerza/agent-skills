@@ -1,0 +1,767 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Micro-interaction lab</title>
+<!-- Three micro-interactions. ?m=hold|upload|slider  &v=<preset> (A = the animate skill as written, W = measured
+     winner, default)  &rtl=1  &ts=4 (every duration and scenario wait ×4, for slow-motion recordings)  &probe=0.
+     Any preset field can be overridden by its own param, e.g. ?m=hold&v=W&hold=600&fill=ring. Vanilla JS + WAAPI. -->
+<style>
+:root{--ink:#14161b;--mute:#80858f;--line:#e6e7eb;--bg:#f4f5f7;--card:#fff;--acc:#2f6bff;--red:#d93d42;--redbg:#fbe3e3;--ok:#1f9d55}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Arabic",sans-serif}
+button{font:inherit;border:0;background:none;color:inherit;cursor:pointer}
+.scr{position:absolute;inset:0;display:none}.scr.on{display:block}
+.hdr{height:56px;display:flex;align-items:center;padding-inline:20px;font-weight:700;font-size:20px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+#sync{position:fixed;left:0;top:0;width:8px;height:8px;background:var(--bg);z-index:99}
+svg{display:block}
+/* ---------- hold to delete ---------- */
+#list{position:relative;list-style:none;margin:0 16px}
+.item{height:64px;margin-bottom:8px;background:var(--card);border-radius:16px;display:flex;align-items:center;gap:12px;padding-inline:14px 10px;transform-origin:50% 50%}
+.fi{width:36px;height:36px;border-radius:10px;background:#eef1f7;display:grid;place-items:center;flex:none;color:#5b6475}
+.nm{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm small{display:block;text-align:start;font-weight:400;font-size:12.5px;color:var(--mute)}
+.hb{position:relative;flex:none;touch-action:pan-y;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.hb.bar{min-width:132px;padding:0 12px;white-space:nowrap;height:40px;border-radius:12px;border:1px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13.5px;color:#444a55}
+.hb .fill{position:absolute;inset:0;background:var(--redbg);transform:scaleX(0);transform-origin:left center}
+[dir=rtl] .hb .fill{transform-origin:right center}
+.hb .lbl{position:relative;display:flex;align-items:center;gap:6px}
+.hb.ring{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:#444a55}
+.hb.ring svg.rg{position:absolute;inset:0;transform:rotate(-90deg)}
+[dir=rtl] .hb.ring svg.rg{transform:rotate(-90deg) scaleY(-1)}
+.rg circle{fill:none;stroke-width:3}
+.rg .trk{stroke:var(--line)}.rg .arc{stroke:var(--red);stroke-dasharray:100;stroke-dashoffset:100;stroke-linecap:round}
+.hb.held{color:var(--red)}
+.hb.css .fill{transition:transform var(--snap) cubic-bezier(.23,1,.32,1)}
+.hb.css.held .fill{transform:scaleX(1);transition:transform var(--hold) linear}
+.hb.css .arc{transition:stroke-dashoffset var(--snap) cubic-bezier(.23,1,.32,1)}
+.hb.css.held .arc{stroke-dashoffset:0;transition:stroke-dashoffset var(--hold) linear}
+.hb.press{transition:scale 120ms cubic-bezier(.23,1,.32,1)}
+.hb.press.held{scale:.96}
+.hb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ghost{position:absolute;left:0;right:0;pointer-events:none}
+#toast{position:fixed;left:16px;right:16px;bottom:24px;height:52px;border-radius:14px;background:#1d2027;color:#fff;display:none;align-items:center;gap:10px;padding-inline:16px 8px;font-size:14px}
+#toast .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#toast button{height:36px;padding:0 14px;border-radius:10px;color:#9cb8ff;font-weight:700}
+#toast button:focus-visible{outline:2px solid #9cb8ff}
+@media (prefers-reduced-motion:reduce){.hb.css.rmjump .fill,.hb.css.rmjump .arc{transition:none!important}.hb.press.held{scale:1}}
+/* ---------- upload ---------- */
+#zone{position:relative;margin:4px 16px 14px;height:210px;border-radius:20px;border:1.5px dashed #cfd3da;background:var(--card);overflow:hidden;transition:border-color 140ms,background-color 140ms}
+#zone.over{border-color:var(--acc);background:#f3f6ff;border-style:solid}
+#zone canvas{position:absolute;inset:0;width:100%;height:100%}
+.zi{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none}
+.zi>*{pointer-events:auto}
+.zic{width:44px;height:44px;border-radius:14px;background:#eef1f7;display:grid;place-items:center;color:#4b5563;transition:translate 180ms cubic-bezier(.23,1,.32,1),scale 180ms cubic-bezier(.23,1,.32,1),background-color 140ms}
+#zone.over .zic{translate:0 -4px;scale:1.08;background:var(--acc);color:#fff}
+.zt{font-weight:650}.zs{font-size:13px;color:var(--mute)}
+#browse{color:var(--acc);font-weight:600;padding:2px 2px;border-radius:6px}
+#browse:focus-visible{outline:2px solid var(--acc)}
+#files{list-style:none;margin:0 16px}
+.fr{background:var(--card);border-radius:16px;padding:12px 14px;margin-bottom:8px;display:grid;grid-template-columns:36px 1fr 28px;gap:4px 12px;align-items:center}
+.fr .fi{grid-row:span 2}
+.fr .top{display:flex;justify-content:space-between;gap:8px;font-size:14px;font-weight:600;min-width:0}
+.fr .top span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fr .pc{font-variant-numeric:tabular-nums;font-weight:500;color:var(--mute);flex:none;font-size:13px}
+.fr .trk{position:relative;height:6px;border-radius:3px;background:#eceef2;overflow:hidden}
+.fr .bar{position:absolute;inset:0;background:var(--ink);border-radius:3px;transform:scaleX(0);transform-origin:left center}
+[dir=rtl] .fr .bar{transform-origin:right center}
+.fr.tween .bar{transition:transform 300ms cubic-bezier(.23,1,.32,1)}
+.fr.failed .bar{background:var(--red)}
+.fr .st{grid-row:span 2;width:28px;height:28px;position:relative}
+.fr .st>*{position:absolute;inset:0}
+.fr .dot{left:10px;top:10px;width:8px;height:8px;border-radius:50%;background:var(--ink);opacity:0}
+.fr .ck path{fill:none;stroke:var(--ok);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:24;stroke-dashoffset:24}
+.fr .sp{opacity:0;border:2px solid #d5d8de;border-top-color:var(--ink);border-radius:50%;inset:5px!important;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+.fr .rt{display:none;color:var(--acc);font-weight:700;font-size:13px}
+.fr.failed .rt{display:inline}
+.fr.failed .pc{color:var(--red)}
+.fly{position:fixed;width:8px;height:8px;border-radius:50%;background:var(--ink);pointer-events:none;z-index:5}
+@media (prefers-reduced-motion:reduce){.zic,#zone{transition:none!important}#zone.over .zic{translate:none;scale:none}}
+/* ---------- slider ---------- */
+.card{margin:8px 16px;background:var(--card);border-radius:20px;padding:22px 22px 26px}
+.lab{display:flex;justify-content:space-between;font-weight:600;margin-bottom:58px}
+.lab #slv{font-variant-numeric:tabular-nums;color:var(--mute);font-weight:500}
+#sl{position:relative;height:28px;touch-action:none;outline:none;border-radius:14px}
+#sl:focus-visible{box-shadow:0 0 0 2px var(--card),0 0 0 4px var(--acc)}
+#sl .trk{position:absolute;inset-inline:0;top:11px;height:6px;border-radius:3px;background:#e7e9ee}
+#sl .fil{position:absolute;inset-inline-start:0;top:11px;height:6px;border-radius:3px;background:var(--ink);width:100%;transform-origin:left center}
+[dir=rtl] #sl .fil{transform-origin:right center}
+#sl .th{position:absolute;left:0;top:0;width:28px;height:28px;margin-left:-14px;border-radius:50%;background:var(--ink);box-shadow:0 1px 3px #0003}
+.bub{position:absolute;left:0;bottom:40px;height:36px;min-width:44px;margin-left:-22px;padding:0 9px;border-radius:10px;background:#fff;border:1px solid var(--line);box-shadow:0 4px 14px #0001;display:flex;align-items:center;justify-content:center;font-weight:650;font-variant-numeric:tabular-nums;opacity:0;scale:.6;transform-origin:50% 100%;pointer-events:none;direction:ltr}
+.bub .sl{position:relative;display:inline-block;width:.62em;height:1.3em;overflow:hidden}
+.bub .sl i{position:absolute;inset:0;font-style:normal;text-align:center;line-height:1.3em}
+#sl .tail{position:absolute;left:0;top:0;width:100px;height:28px;background:var(--ink);transform-origin:0 0;pointer-events:none}
+body.solo #s-slider .card{position:fixed;left:50%;top:50%;translate:-50% -30%;width:340px;background:none;padding:0}
+body.solo #s-slider .lab{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+body.solo #s-slider .card{left:7vw;top:auto;bottom:13.75vh;translate:0 0;width:86vw}
+body.solo .bub{height:39vh;min-width:46vh;margin-left:-22px;padding:0;font-size:18vh;font-weight:400;border-radius:5vh;background:transparent;border:.9vh solid #c3c3c7;box-shadow:none;bottom:39.75vh;color:#2b2b2e}
+body.solo .bub .sl{width:.6em;height:1.25em}
+body.solo .bub .sl i{line-height:1.25em}
+body.solo #sl{height:23.5vh}
+body.solo #sl .trk{top:8.75vh;height:6vh;border-radius:3vh;background:transparent;box-shadow:inset 0 0 0 .5vh #d2d3d7}
+body.solo #sl .fil{top:8.825vh;height:5.85vh;border-radius:3vh;background:#231f22}
+body.solo #sl .th{width:23.5vh;height:23.5vh;margin-left:-11.75vh;box-shadow:none;background:#231f22}   /* one black drop with the comet: no rim */
+body.solo #sl .tail{height:23.5vh;background:#231f22}
+
+/* ---------- solo stage (reel framing: one centred element on a plain soft background) ---------- */
+body.solo{background:#f1f1f3}
+body.solo .scr .hdr{display:none}
+.stage{position:fixed;inset:0;display:grid;place-items:center;background:#f1f1f3}
+#s-solo .stage{display:block}
+.hd{position:absolute;left:21vw;top:44.2vh;overflow:hidden;height:24.6vh;padding:0 10.5vh 0 10vh;border-radius:4.5vh;border:max(1.5px,.45vh) solid #c9b9bb;background:transparent;display:inline-flex;align-items:center;gap:3.6vh;font-size:8.4vh;font-weight:500;letter-spacing:-.01em;color:#2e2a2c;white-space:nowrap;touch-action:pan-y;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;transition:scale 120ms cubic-bezier(.23,1,.32,1),background-color 200ms,border-color 200ms}
+.hd .fw{position:absolute;inset:0;border-radius:inherit;overflow:hidden;pointer-events:none}
+[dir=rtl] .hd{left:auto;right:21vw}
+.hd .hfill{position:absolute;inset:0;background:rgba(217,61,66,.13);transform:scaleX(0);transform-origin:left center}
+[dir=rtl] .hd .hfill{transform-origin:right center}
+.hd.css .hfill{transition:transform var(--snap) cubic-bezier(.23,1,.32,1)}
+.hd.css.held .hfill{transform:scaleX(1);transition:transform var(--hold) linear}
+.hd.press.held{scale:.96}
+.hd .hic{position:relative;width:13.5vh;height:13.5vh;overflow:visible;stroke-width:2.3;flex:none;transition:color 80ms}
+.hd .hic.red{color:var(--red)}
+.hd .lid{transform-origin:5px 7px;transition:transform 160ms cubic-bezier(.23,1,.32,1)}
+.hd.lidopen .lid{transform:translate(-.5px,-2.5px) rotate(-50deg)}
+[dir=rtl] .hd.lidopen .lid{transform:translate(.5px,-2.5px) rotate(50deg)}
+[dir=rtl] .hd .lid{transform-origin:19px 7px}
+.hd .lw{position:relative;display:inline-block}
+.hd .lg,.hd .lr{display:inline-block}
+.hd .lr{position:absolute;inset:0;color:var(--red)}
+.hd .ch{display:inline-block;white-space:pre}
+.hd .un{position:absolute;inset-inline-start:0;top:50%;translate:0 -50%;opacity:0;color:#6c686a;font-weight:500}
+.hd.undo .hic{color:#5b2b2e}
+.hd.undo{border-color:#c9b9bb}
+.hd:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+#stoast{position:fixed;left:50%;bottom:28px;translate:-50% 0;height:46px;border-radius:12px;background:#1d2027;color:#fff;display:none;align-items:center;gap:14px;padding:0 10px 0 16px;font-size:14px}
+#stoast button{color:#9cb8ff;font-weight:700;height:34px;padding:0 10px}
+@media (prefers-reduced-motion:reduce){.hd.css .hfill{transition:none!important}.hd.press.held{scale:1}.hd .lid{transition:none}}
+
+body.solo #s-upload #files{display:none}
+body.solo #zone{position:fixed;left:50%;top:50%;translate:-50% -50%;width:60vw;height:62vh;margin:0;border-radius:4vh}
+body.solo #zone.prog{inset:0;translate:none;width:auto;height:auto;border-radius:0}
+.fr.solo{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:none;padding:0;margin:0}
+.fr.solo .pc.big{position:absolute;left:0;right:0;top:25.3vh;text-align:center;font-size:29.7vh;font-weight:400;color:#2a2628;letter-spacing:-.02em;line-height:.72;font-variant-numeric:tabular-nums}
+body.solo #zone{transition:border-color 200ms,background-color 200ms}
+body.solo #zone.prog{border-color:transparent;background:transparent}
+body.solo #zone canvas{transition:opacity 200ms}
+body.solo #zone.prog canvas{opacity:0}
+.fr.solo .pc.big.proc{font-size:3vh;line-height:1;top:64vh;color:var(--mute)}
+.fr.solo.failed .pc.big{font-size:22px;height:86px;display:grid;place-items:center}
+.fr.solo .cap{display:none}
+.fr.solo .trk{position:absolute;left:18vw;width:64vw;top:86.2vh;height:11vh;border-radius:5.5vh;overflow:visible;background:transparent;box-shadow:inset 0 0 0 .8vh #dcdde1}
+.fr.solo .bar{inset:-1vh 0;border-radius:6.5vh;background:#231f22;transform-origin:left center;transform:scaleX(0)}
+[dir=rtl] .fr.solo .bar{transform-origin:right center}
+.fr.solo .st{display:none}
+.fr.solo .blob{position:absolute;width:15.4vh;height:24vh;border-radius:50%;background:var(--ink);opacity:0}
+.fr.solo .ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.fr.solo .ov path{fill:none;stroke:#2a2628;stroke-width:2.4vh;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:24;stroke-dashoffset:24}
+.fr.solo .rt{display:none;position:absolute;bottom:26px}
+.fr.solo.failed .rt{display:inline}
+</style></head><body>
+<div id="sync"></div>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+
+<section class="scr" id="s-hold"><div class="hdr" id="hT">Files</div><ul id="list"></ul>
+  <div id="toast"><span class="tt"></span><button id="undo">Undo</button></div></section>
+
+<section class="scr" id="s-upload"><div class="hdr" id="uT">Upload</div>
+  <div id="zone"><canvas id="dots"></canvas><div class="zi">
+    <div class="zic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg></div>
+    <div class="zt" id="zt">Drop files to upload</div><div class="zdone" style="opacity:0;font-size:12.5px;color:var(--ok);order:-1;font-weight:600"></div><div class="zs"><span id="zor">or</span> <button id="browse">browse</button> · 50 MB</div></div>
+    <input type="file" id="fileIn" multiple hidden></div>
+  <ul id="files"></ul></section>
+
+
+<section class="scr" id="s-solo"><div class="stage"><button class="hd" id="hd"><span class="fw"><span class="hfill"></span></span>
+  <svg class="hic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g class="lid"><path d="M4 7h16M9 7V4h6v3"/></g><path d="M6 7l1 13h10l1-13"/></svg>
+  <span class="lw"><span class="lg" aria-hidden="true"></span><span class="lr" aria-hidden="true"></span><span class="un" aria-hidden="true"></span></span></button></div>
+  <div id="stoast"><span id="stt"></span><button id="sundo">Undo</button></div></section>
+<section class="scr" id="s-slider"><div class="hdr" id="sT">Display</div>
+  <div class="card"><div class="lab"><span id="sll">Brightness</span><span id="slv"></span></div>
+    <div id="sl" role="slider" tabindex="0" aria-labelledby="sll" aria-valuemin="0" aria-valuemax="100">
+      <div class="trk"></div><div class="fil"></div><div class="th"></div><div class="bub" aria-hidden="true"></div></div></div></section>
+
+<script>
+const P = Object.fromEntries(new URLSearchParams(location.search));
+const M = P.m || 'hold', TS = +(P.ts || 1), RTL = P.rtl === '1', PROBE = P.probe !== '0';
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+document.documentElement.dir = RTL ? 'rtl' : 'ltr'; document.documentElement.lang = RTL ? 'ar' : 'en';
+const now = () => performance.now() / TS, wait = ms => new Promise(r => setTimeout(r, ms * TS)), D = ms => ms * TS;
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const E = { out: 'cubic-bezier(.23,1,.32,1)', in: 'cubic-bezier(.55,.085,.68,.53)', move: 'cubic-bezier(.645,.045,.355,1)', back: 'cubic-bezier(.34,1.56,.64,1)' };
+const r1 = n => Math.round(n * 10) / 10, r3 = n => Math.round(n * 1000) / 1000;
+const op = el => { let o = 1; for (let e = el; e && e.nodeType === 1; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none') return 0; o *= +cs.opacity } return r3(o) };
+const scaleX = el => { const m = getComputedStyle(el).transform; if (!m || m === 'none') return 1; return +m.slice(7).split(',')[0] };
+const AR = { files: 'الملفات', del: 'اضغط مطولاً للحذف', deleted: n => `تم حذف «${n}»`, undo: 'تراجع', upload: 'رفع', drop: 'أفلت الملفات للرفع', rel: 'أفلت للرفع', or: 'أو', browse: 'تصفح', proc: 'جارٍ المعالجة…', failed: 'فشل', retry: 'إعادة', done: 'تم', display: 'العرض', bright: 'السطوع' };
+const T = (en, k, ...a) => RTL ? (typeof AR[k] === 'function' ? AR[k](...a) : AR[k]) : en;
+const LOG = []; window.__log = LOG; let REC = false;
+window.__mark = m => LOG.push({ t: now(), mark: m });
+function say(t) { const l = $('#live'); if (!V.live || V.live === '0') return; l.textContent = ''; setTimeout(() => { l.textContent = t; window.__mark('say:' + t) }, 30) }
+const ptr = (type, el, x, y, o = {}) => el.dispatchEvent(new PointerEvent(type, { bubbles: type !== 'pointerleave' && type !== 'pointerenter', cancelable: true, composed: true, clientX: x, clientY: y, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1, ...o }));
+const key = (type, el, k, o = {}) => el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...o }));
+const ctr = el => { const b = el.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] };
+
+// ---------------------------------------------------------------- presets (A = skill as written; W = winner)
+const PRE = {
+  hold: {
+    A: { engine: 'css', hold: 2000, fill: 'bar', cancel: 'snap', gap: 'flip', gapMs: 320, gapDelay: 0, ghost: 'list', toast: 3000, toastIn: 'pop', pause: '0', kb: '0', slop: '0', rmfill: 'jump', focus: 'none', live: '0', press: '0' },
+    B: { engine: 'raf', hold: 900, fill: 'bar', cancel: 'ease', gap: 'flip', gapMs: 320, gapDelay: 0, ghost: 'list', toast: 6000, toastIn: 'calm', pause: '1', kb: '1', slop: '1', rmfill: 'keep', focus: 'next', live: '1', press: '1' },
+  },
+  upload: {
+    A: { disp: 'tween', drag: 'naive', dots: '0', morph: 'check', proc: 'none', live: '0', reset: 'slide' },
+    B: { disp: 'raw', drag: 'count', dots: '1', morph: 'dot', proc: 'spin', live: '1', reset: 'jump' },
+    C: { disp: 'follow', k: .12, drag: 'count', dots: '1', morph: 'dot', proc: 'spin', live: '1', reset: 'jump' },
+    D: { disp: 'follow', k: .12, drag: 'count', dots: '1', morph: 'reel', proc: 'spin', live: '1', reset: 'jump' },
+  },
+  slider: {
+    A: { thumb: 'follow', bub: 'follow', k: .15, bk: .15, pop: 'back', digits: 'plain', stretch: '0', kbBub: '0' },
+    B: { thumb: 'lock', bub: 'follow', bk: .25, pop: 'calm', digits: 'plain', stretch: '0', kbBub: '1' },
+    C: { thumb: 'lock', bub: 'lock', pop: 'calm', digits: 'plain', stretch: '0', kbBub: '1' },
+    D: { thumb: 'lock', bub: 'lock', pop: 'calm', digits: 'roll', stretch: '0', kbBub: '1' },
+    E: { thumb: 'lock', bub: 'lock', pop: 'calm', digits: 'plain', stretch: '1', kbBub: '1' },
+  },
+};
+PRE.hold.C = { ...PRE.hold.B, fill: 'ring' };
+PRE.hold.D = { ...PRE.hold.B, gap: 'height' };
+PRE.hold.E = { ...PRE.hold.B, cancel: 'spring' };
+PRE.hold.W = { ...PRE.hold.B, ghost: 'fast', gapDelay: 100, gapMs: 300, reel: '1', scatter: 1000, ar: 'words' };
+PRE.hold.A.reel = '0';
+PRE.hold.W.hold = 830;   // the reel's fill, measured at 1x
+PRE.upload.E = { ...PRE.upload.C, morph: 'dotwait' };
+PRE.upload.R = { ...PRE.upload.E, k: .2, morph: 'blob', spd: 1 };      // the reel's own timings
+PRE.upload.W = { ...PRE.upload.R, spd: 1, accel: '0' };
+PRE.slider.F = { ...PRE.slider.C, digits: 'r200', stretch: 'tail' };
+PRE.slider.G = { ...PRE.slider.C, digits: 'r120s', stretch: 'tail' };
+PRE.slider.H = { ...PRE.slider.C, digits: 'nudge', stretch: 'tail' };
+PRE.slider.I = { ...PRE.slider.C, digits: 'r120c', stretch: 'tail' };
+PRE.slider.W = { ...PRE.slider.I, digits: 'reel' };
+const V = { ...PRE[M][P.v || 'W'], ...P };
+const SOLO = (V.layout || 'solo') === 'solo';
+for (const k of ['hold', 'gapMs', 'gapDelay', 'toast', 'k', 'bk', 'scatter', 'spd', 'roll']) if (V[k] != null) V[k] = +V[k];
+$('#s-' + (M === 'hold' && SOLO ? 'solo' : M)).classList.add('on'); if (SOLO) document.body.classList.add('solo');
+
+// ---------------------------------------------------------------- per-frame probe
+let PROBE_FN = () => ({});
+// one frame loop: the scenes' per-frame callbacks run first (RAF), the probe last, so it sees what this frame paints
+const Q = [], RAF = fn => { Q.push(fn); return 1 };
+function frame() { for (const fn of Q.splice(0)) fn(); if (REC) { const f = { t: now(), rt: performance.now() }; if (PROBE) f.x = PROBE_FN(); LOG.push(f) } requestAnimationFrame(frame) }
+requestAnimationFrame(frame);
+const SC = {};
+window.__run = async name => { REC = true; $('#sync').style.background = '#000'; window.__mark('A'); await SC[name](); window.__mark('Z'); REC = false; return { V } };
+
+// ================================================================ HOLD TO DELETE
+if (M === 'hold' && !SOLO) {
+  $('#hT').textContent = T('Files', 'files');
+  const ITEMS = [['f1', 'Invoice-0423.pdf', '212 KB'], ['f2', 'Site photos.zip', '48.1 MB'], ['f3', 'Q3 review.key', '9.4 MB'], ['f4', 'Contract draft.docx', '86 KB'], ['f5', 'Logo final final.svg', '14 KB'], ['f6', 'Budget 2026.xlsx', '320 KB']];
+  const list = $('#list'), toast = $('#toast'), FW = V.fill === 'ring' ? 107 : 132;
+  const trash = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
+  function rowEl([id, nm, sz]) {
+    const li = document.createElement('li'); li.className = 'item'; li.dataset.id = id;
+    const lbl = T('Hold to delete', 'del');
+    li.innerHTML = `<span class="fi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/></svg></span><span class="nm" dir="auto">${nm}<small dir="ltr">${sz}</small></span>` +
+      (V.fill === 'ring'
+        ? `<button class="hb ring ${V.engine}" aria-label="${lbl}: ${nm}"><svg class="rg" viewBox="0 0 44 44"><circle class="trk" cx="22" cy="22" r="17" pathLength="100"/><circle class="arc" cx="22" cy="22" r="17" pathLength="100"/></svg>${trash}</button>`
+        : `<button class="hb bar ${V.engine}" aria-label="${lbl}: ${nm}"><span class="fill"></span><span class="lbl">${trash}<span>${lbl}</span></span></button>`);
+    const b = li.querySelector('.hb'); b.dataset.id = id; b.style.setProperty('--hold', D(V.hold) + 'ms'); b.style.setProperty('--snap', D(200) + 'ms');
+    if (V.press === '1') b.classList.add('press'); if (V.rmfill === 'jump') b.classList.add('rmjump');
+    wire(b); return li }
+  const fillOf = b => { if (!b) return 0; if (V.fill === 'ring') return (100 - parseFloat(getComputedStyle(b.querySelector('.arc')).strokeDashoffset)) / 100; return scaleX(b.querySelector('.fill')) };
+  const draw = (b, p) => { if (V.fill === 'ring') b.querySelector('.arc').style.strokeDashoffset = 100 - p * 100; else b.querySelector('.fill').style.transform = `scaleX(${p})` };
+  // --- engine state
+  const S = new Map(); let loop = 0;
+  const st = b => { if (!S.has(b)) S.set(b, { p: 0, v: 0, held: false, mode: null, t0: 0, p0: 0, x: 0, y: 0 }); return S.get(b) };
+  function start(b, x, y, via = 'ptr') {
+    window.__mark('down'); const s = st(b); s.via = via; s.held = true; s.x = x; s.y = y; b.classList.add('held');
+    if (V.engine === 'css') { s.timer = setTimeout(() => complete(b), D(V.hold)); return }
+    s.mode = 'fill'; s.last = now(); if (!loop) loop = RAF(tick) }
+  function release(b, why) {
+    const s = S.get(b); if (!s || !s.held) return; s.held = false; b.classList.remove('held'); window.__mark('up:' + why);
+    if (V.engine === 'css') { clearTimeout(s.timer); return }
+    s.mode = V.cancel; s.t0 = now(); s.p0 = s.p; if (V.cancel === 'spring') s.v = 1000 / V.hold; else s.v = 0 }
+  function tick() {
+    const t = now(); let any = false;
+    for (const [b, s] of S) {
+      const dt = Math.min(64, t - s.last); s.last = t;
+      if (s.mode === 'fill') { s.p = Math.min(1, s.p + dt / V.hold); draw(b, s.p); if (s.p >= 1) { s.mode = null; complete(b); continue } any = true }
+      else if (s.mode === 'ease') { const k = Math.min(1, (t - s.t0) / 240), e = 1 - Math.pow(1 - k, 3); s.p = s.p0 * (1 - e); draw(b, s.p); if (k >= 1) s.mode = null; else any = true }
+      else if (s.mode === 'linear') { s.p = Math.max(0, s.p - dt * 4 / V.hold); draw(b, s.p); if (s.p <= 0) s.mode = null; else any = true }
+      else if (s.mode === 'spring') { const w = 22, h = dt / 1000 / 4; for (let i = 0; i < 4; i++) { s.v += (-w * w * s.p - 2 * w * s.v) * h; s.p += s.v * h } if (Math.abs(s.p) < .002 && Math.abs(s.v) < .05) { s.p = 0; s.mode = null } draw(b, Math.max(0, s.p)); if (s.mode) any = true }
+    }
+    loop = any ? RAF(tick) : 0 }
+  function wire(b) {
+    b.addEventListener('pointerdown', e => { if (e.button) return; try { if (V.engine === 'raf') b.setPointerCapture(e.pointerId) } catch { } if (V.engine === 'raf') { const s = st(b); s.last = now() } start(b, e.clientX, e.clientY) });
+    b.addEventListener('pointerup', () => release(b, 'up'));
+    b.addEventListener('pointerleave', () => release(b, 'leave'));
+    if (V.engine === 'raf') {
+      b.addEventListener('pointercancel', () => release(b, 'cancel'));
+      b.addEventListener('contextmenu', e => e.preventDefault());
+      if (V.slop === '1') b.addEventListener('pointermove', e => { const s = S.get(b); if (s?.held && Math.hypot(e.clientX - s.x, e.clientY - s.y) > 10) release(b, 'slop') }) }
+    if (V.kb === '1') {
+      b.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); const s = st(b); s.last = now(); start(b, 0, 0, 'key') } });
+      b.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') release(b, 'keyup') });
+      b.addEventListener('blur', () => release(b, 'blur')) } }
+  // --- delete / undo choreography
+  let last = null, tTimer = 0, tLeft = 0, tStart = 0;
+  function rects() { return new Map($$('#list > .item').map(r => [r, r.getBoundingClientRect().top])) }
+  function complete(b) {
+    const s = S.get(b); s.held = false; s.mode = null; s.p = 0;
+    const li = b.closest('.item'), id = li.dataset.id, idx = $$('#list > .item').indexOf(li), nm = ITEMS.find(i => i[0] === id)[1];
+    window.__mark('deleted:' + id); if (last) last = null;
+    last = { data: ITEMS.find(i => i[0] === id), idx, via: s.via };
+    const hadFocus = document.activeElement === b, before = rects();
+    if (V.gap === 'height' && !RM) {
+      li.style.overflow = 'hidden'; li.classList.add('leaving');
+      const a = li.animate([{ height: '64px', marginBottom: '8px', opacity: 1 }, { height: '0px', marginBottom: '0px', opacity: 0 }], { duration: D(V.gapMs), easing: E.move });
+      a.finished.then(() => { li.remove(); window.__mark('gapDone') }, () => { });
+    } else {
+      const top = li.offsetTop; li.remove();
+      if (V.gap !== 'none' && !RM) {
+        const g = li.cloneNode(true); g.classList.add('ghost'); g.removeAttribute('data-id'); g.style.top = top + 'px'; g.querySelector('.hb')?.removeAttribute('aria-label'); g.setAttribute('aria-hidden', 'true'); list.append(g);
+        const ga = V.ghost === 'list' ? g.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(10px)' }], { duration: D(V.gapMs), easing: E.out })
+          : g.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.94)' }], { duration: D(140), easing: E.in, fill: 'forwards' });
+        ga.finished.then(() => g.remove(), () => { });
+        const after = rects(); let fin = [];
+        for (const [r, y0] of before) { if (!after.has(r)) continue; const dy = y0 - after.get(r); if (Math.abs(dy) < .5) continue;
+          fin.push(r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: D(V.gapMs), delay: D(V.gapDelay), easing: V.gapEase || E.out, fill: 'backwards' }).finished) }
+        Promise.all(fin).then(() => window.__mark('gapDone'), () => { });
+      } else window.__mark('gapDone');
+    }
+    if (V.focus === 'next') { const rows = $$('#list > .item:not(.leaving)'); const nb = (rows[idx] || rows[idx - 1])?.querySelector('.hb'); if (nb) nb.focus({ preventScroll: true, focusVisible: s.via === 'key' }) }   // ring only for keyboard deletes
+    showToast(nm); say(RTL ? `${AR.deleted(nm)}. ${AR.undo}` : `Deleted ${nm}. Undo available.`) }
+  function undo() {
+    if (!last) return; const { data, idx, via } = last; last = null; window.__mark('undo:' + data[0]); hideToast();
+    const before = rects(), li = rowEl(data), rows = $$('#list > .item'); list.insertBefore(li, rows[idx] || null);
+    if (V.gap === 'height' && !RM) { li.style.overflow = 'hidden'; li.animate([{ height: '0px', marginBottom: '0px', opacity: 0 }, { height: '64px', marginBottom: '8px', opacity: 1 }], { duration: D(V.gapMs), easing: E.move }).finished.then(() => { li.style.overflow = ''; window.__mark('restoreDone') }, () => { }) }
+    else if (!RM && V.gap !== 'none') {
+      const after = rects(), fin = [];
+      for (const [r, y0] of before) { const dy = y0 - after.get(r); if (Math.abs(dy) > .5) fin.push(r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: D(V.gapMs), easing: V.gapEase || E.out }).finished) }
+      fin.push(li.animate([{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'none' }], { duration: D(260), delay: D(V.gapMs * .35), easing: E.out, fill: 'backwards' }).finished);
+      Promise.all(fin).then(() => window.__mark('restoreDone'), () => { });
+    } else window.__mark('restoreDone');
+    if (V.focus === 'next') li.querySelector('.hb').focus({ preventScroll: true, focusVisible: via === 'key' });
+    say(RTL ? 'تمت الاستعادة' : `Restored ${data[1]}.`) }
+  let tAnim = null;
+  function showToast(nm) {
+    toast.querySelector('.tt').textContent = T(`Deleted “${nm}”`, 'deleted', nm); $('#undo').textContent = T('Undo', 'undo');
+    toast.style.display = 'flex'; tAnim?.cancel(); window.__mark('toastIn');
+    tAnim = RM ? toast.animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(150) })
+      : V.toastIn === 'pop' ? toast.animate([{ opacity: 0, transform: 'translateY(120%)' }, { opacity: 1, transform: 'none' }], { duration: D(360), easing: E.back })
+        : toast.animate([{ opacity: 0, transform: 'translateY(16px) scale(.97)' }, { opacity: 1, transform: 'none' }], { duration: D(260), easing: E.out });
+    clearTimeout(tTimer); tLeft = V.toast; armToast() }
+  function armToast() { tStart = now(); clearTimeout(tTimer); tTimer = setTimeout(() => { last = null; hideToast() }, D(tLeft)) }
+  function hideToast() {
+    clearTimeout(tTimer); if (toast.style.display === 'none') return; window.__mark('toastOut'); tAnim?.cancel();
+    tAnim = toast.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: RM ? 'none' : 'translateY(12px)' }], { duration: D(180), easing: E.in });
+    tAnim.finished.then(() => { toast.style.display = 'none' }, () => { }) }
+  const pauseT = () => { if (V.pause !== '1' || toast.style.display === 'none') return; clearTimeout(tTimer); tLeft -= now() - tStart; window.__mark('toastPause') };
+  const resumeT = () => { if (V.pause !== '1' || toast.style.display === 'none' || !last) return; armToast() };
+  toast.addEventListener('pointerenter', pauseT); toast.addEventListener('pointerleave', resumeT);
+  toast.addEventListener('focusin', pauseT); toast.addEventListener('focusout', resumeT);
+  $('#undo').addEventListener('click', undo);
+  if (V.kb === '1') document.addEventListener('keydown', e => { if (e.key === 'z' && (e.ctrlKey || e.metaKey) && last) { e.preventDefault(); undo() } });
+  ITEMS.forEach(i => list.append(rowEl(i)));
+  PROBE_FN = () => {
+    const b = window.__tgt ? $(`.hb[data-id="${window.__tgt}"]`) : null;
+    return { p: r3(fillOf(b)), sc: b ? r3(+getComputedStyle(b).scale || 1) : 1,
+      rows: $$('#list > li').map(r => { const q = r.getBoundingClientRect(); return [r.dataset.id || 'ghost', r1(q.top), r1(q.height), op(r)] }),
+      toast: [op(toast), r1(toast.getBoundingClientRect().top)], ae: document.activeElement?.dataset?.id || document.activeElement?.id || document.activeElement?.tagName, live: $('#live').textContent } };
+  const btn = id => $(`.hb[data-id="${id}"]`);
+  const pressFor = async (id, ms, moves = []) => { window.__tgt = id; const b = btn(id), [x, y] = ctr(b); ptr('pointerdown', b, x, y); let t = 0;
+    for (const [at, dx, dy] of moves) { await wait(at - t); t = at; ptr('pointermove', b, x + dx, y + dy) } await wait(ms - t); ptr('pointerup', b, x, y) };
+  const clickUndo = () => { const u = $('#undo'), [x, y] = ctr(u); ptr('pointerenter', toast, x, y); u.click(); ptr('pointerleave', toast, x, y) };
+  Object.assign(SC, {
+    tap: async () => { await wait(200); await pressFor('f3', 90); await wait(900) },
+    release: async () => { await wait(200); await pressFor('f3', V.hold * .5); await wait(900) },
+    complete: async () => { await wait(200); await pressFor('f3', V.hold + 120); await wait(1400); clickUndo(); await wait(1200) },
+    lateUndo: async () => { await wait(200); await pressFor('f3', V.hold + 120); await wait(4500); clickUndo(); await wait(900) },
+    scroll: async () => { await wait(200); window.__tgt = 'f3'; const b = btn('f3'), [x, y] = ctr(b); ptr('pointerdown', b, x, y);
+      for (let i = 1; i <= 6; i++) { await wait(16); ptr('pointermove', b, x, y - i * 4) } ptr('pointercancel', b, x, y - 24); ptr('pointerleave', b, x, y - 24); await wait(V.hold + 600) },
+    drift: async () => { await wait(200); const mv = []; for (let i = 1; i <= 30; i++) mv.push([i * (V.hold / 30), i, 0]); await pressFor('f3', V.hold + 200, mv); await wait(900) },
+    tremor: async () => { await wait(200); const mv = []; for (let i = 1; i <= 40; i++) mv.push([i * (V.hold / 40), (i % 3 - 1) * 3, (i % 2) * 2]); await pressFor('f3', V.hold + 150, mv); await wait(900) },
+    repress: async () => { await wait(200); await pressFor('f3', V.hold * .5); await wait(80); await pressFor('f3', V.hold + 150); await wait(900) },
+    keys: async () => { await wait(200); window.__tgt = 'f3'; const b = btn('f3'); b.focus(); key('keydown', b, ' '); for (let i = 0; i < 8; i++) { await wait(V.hold / 8 + 15); key('keydown', b, ' ', { repeat: true }) } await wait(120);
+      key('keyup', document.activeElement, ' '); await wait(1200); key('keydown', document.activeElement || document.body, 'z', { ctrlKey: true }); await wait(1200) },
+  });
+}
+
+// ================================================================ UPLOAD
+// ================================================================ HOLD TO DELETE — solo, the reel's button (default layout)
+if (M === 'hold' && SOLO) {
+  const b = $('#hd'), fillEl = $('.hfill', b), lg = $('.lg', b), lr = $('.lr', b), un = $('.un', b), lw = $('.lw', b), ic = $('.hic', b);
+  const LBL = T('Hold to delete', 'del'), REEL = V.reel !== '0';
+  // Arabic is never split per character (it would lose its joins and bidi order): words, or one dissolving label
+  const parts = RTL ? LBL.split(/(\s+)/).filter(Boolean) : [...LBL];
+  const fillLetters = el => { el.innerHTML = ''; for (const c of parts) { const sp = document.createElement('span'); sp.className = 'ch'; sp.textContent = c; el.append(sp) } };
+  fillLetters(lg); fillLetters(lr); un.textContent = T('Undo', 'undo'); if (!REEL) lr.style.display = 'none';
+  b.setAttribute('aria-label', LBL); b.classList.add(V.engine); if (V.press === '1') b.classList.add('press');
+  b.style.setProperty('--hold', D(V.hold) + 'ms'); b.style.setProperty('--snap', D(200) + 'ms');
+  let p = 0, mode = null, last = 0, t0 = 0, p0 = 0, held = false, sx = 0, sy = 0, via = 'ptr', state = 'idle', swallow = false, cssTimer = 0;
+  let tTimer = 0, tLeft = 0, tSince = 0;
+  function draw() {
+    if (V.engine === 'css') return;   // A: the CSS transition owns the fill
+    fillEl.style.transform = `scaleX(${p})`; if (!REEL) return;
+    const bw = b.offsetWidth, fx = p * bw, lo = lw.offsetLeft, w = lw.offsetWidth;
+    if (!RTL) { const rev = Math.max(0, Math.min(w, fx - lo)); lr.style.clipPath = `inset(0 ${w - rev}px 0 0)` }
+    else { const ro = bw - lo - w, rev = Math.max(0, Math.min(w, fx - ro)); lr.style.clipPath = `inset(0 0 0 ${w - rev}px)` }
+    const ir = ic.getBoundingClientRect(), br = b.getBoundingClientRect(), icx = ir.left + ir.width / 2 - br.left;   // an SVG has no offsetLeft
+    ic.classList.toggle('red', RTL ? fx > bw - icx : fx > icx);
+    b.classList.toggle('lidopen', p >= .8) }
+  draw();
+  function start(how) { if (state !== 'idle') return; via = how; held = true; b.classList.add('held'); window.__mark('down');
+    if (V.engine === 'css') { cssTimer = setTimeout(complete, D(V.hold)); return }
+    mode = 'fill'; last = now(); RAF(tick) }
+  function release(why) { if (!held) return; held = false; b.classList.remove('held'); window.__mark('up:' + why);
+    if (V.engine === 'css') { clearTimeout(cssTimer); return }
+    if (state === 'idle') { mode = 'drain'; t0 = now(); p0 = p } }
+  function tick() { const t = now(), dt = Math.min(64, t - last); last = t;
+    if (mode === 'fill') { p = Math.min(1, p + dt / V.hold); draw(); if (p >= 1) { mode = null; complete(); return } }
+    else if (mode === 'drain') { const k = Math.min(1, (t - t0) / 240); p = p0 * (1 - k) ** 3; draw(); if (k >= 1) { mode = null; return } }
+    else return; RAF(tick) }
+  const kill = () => b.getAnimations({ subtree: true }).forEach(a => a.cancel());
+  function measureUndoW() { lg.style.display = 'none'; un.style.position = 'static'; const w = b.offsetWidth; lg.style.display = ''; un.style.position = ''; return w }
+  function complete() {
+    clearTimeout(cssTimer); state = 'gone'; swallow = held; held = false; b.classList.remove('held'); window.__mark('deleted:solo');
+    say(RTL ? 'تم الحذف. يمكنك التراجع.' : 'Deleted. Undo available.');
+    if (!REEL) { b.animate([{ opacity: 1 }, { opacity: 0 }], { duration: D(200), fill: 'forwards' }); return showToastA() }
+    b.setAttribute('aria-label', T('Undo delete', 'undo')); armUndo();
+    // the reel (real time = footage x its 0.40x label): the letters fly into the open bin in reading order, each a
+    // 160 ms hop-and-dive, launched 120..650 ms; the button's far edge follows them in (583..870 ms); the lid
+    // closes at 900; "Undo" fades in from a blur 960..1080. Arabic flies per word, never per letter.
+    const fullW = b.offsetWidth, undoW = measureUndoW(), K = RM ? 0 : 1, at = ms => D(ms * K);
+    lg.style.opacity = 0; lr.style.clipPath = 'none'; b.classList.add('lidopen');
+    const letters = $$('.ch', lr).filter(c => c.textContent.trim()), n = letters.length, ib = ic.getBoundingClientRect();
+    const tx = ib.left + ib.width / 2, ty = ib.top + ib.height * .3, hop = innerHeight * .1, STG = (650 - 120) / Math.max(1, n - 1);
+    if (RM) lr.animate([{ opacity: 1 }, { opacity: 0 }], { duration: D(150), fill: 'forwards' });
+    else letters.forEach((c, i) => { const r = c.getBoundingClientRect(), dx = tx - (r.left + r.width / 2), dy = ty - (r.top + r.height / 2);
+      c.animate([{ transform: 'none', opacity: 1 }, { transform: `translate(${dx * .2}px,${-hop}px) scale(.95)`, opacity: 1, offset: .38, easing: 'ease-in-out' },
+        { transform: `translate(${dx}px,${dy}px) scale(.3)`, opacity: 0 }], { duration: D(160), delay: D(120 + i * STG), easing: 'cubic-bezier(.4,0,.7,.2)', fill: 'both' }) });
+    b.animate([{ width: fullW + 'px' }, { width: undoW + 'px' }], { duration: at(287), delay: at(583), easing: E.move, fill: 'forwards' });
+    fillEl.animate([{ opacity: 1 }, { opacity: .55 }], { duration: at(200), delay: at(870), fill: 'forwards' });
+    setTimeout(() => { if (state === 'gone') b.classList.remove('lidopen') }, at(900));
+    setTimeout(() => { if (state !== 'gone') return; lg.style.display = 'none'; un.style.position = 'static'; b.classList.add('undo');
+      un.animate([{ opacity: 0, filter: 'blur(3px)' }, { opacity: 1, filter: 'blur(0)' }], { duration: D(RM ? 150 : 120), easing: E.out, fill: 'forwards' }).finished.then(() => window.__mark('undoShown'), () => { }) }, at(960)) }
+  function armUndo() { tLeft = V.toast; tSince = now(); clearTimeout(tTimer); tTimer = setTimeout(expire, D(tLeft)) }
+  function expire() { if (state !== 'gone') return; state = 'expired'; window.__mark('toastOut'); b.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.96)' }], { duration: D(200), easing: E.in, fill: 'forwards' }) }
+  const pause = () => { if (state !== 'gone' || V.pause !== '1') return; clearTimeout(tTimer); tLeft -= now() - tSince; window.__mark('toastPause') };
+  const resume = () => { if (state !== 'gone' || V.pause !== '1') return; tSince = now(); clearTimeout(tTimer); tTimer = setTimeout(expire, D(tLeft)) };
+  function undo() {
+    if (state !== 'gone') return; state = 'idle'; clearTimeout(tTimer); window.__mark('undo:solo'); kill(); b.style.width = '';
+    const undoW = b.offsetWidth; lg.style.display = ''; un.style.position = ''; un.style.opacity = 0; b.classList.remove('undo', 'lidopen');
+    p = 0; mode = null; lr.style.clipPath = 'inset(0 100% 0 0)'; lg.style.opacity = 1; draw(); b.setAttribute('aria-label', LBL);
+    const fullW = b.offsetWidth; say(RTL ? 'تمت الاستعادة' : 'Restored.');
+    if (RM) return void window.__mark('restoreDone');
+    b.animate([{ width: undoW + 'px' }, { width: fullW + 'px' }], { duration: D(260), easing: E.out });
+    $$('.ch', lg).forEach((c, i) => c.animate([{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], { duration: D(260), delay: D(i * 18), easing: E.out, fill: 'backwards' }));
+    setTimeout(() => window.__mark('restoreDone'), D(260 + parts.length * 18)) }
+  // A: the old recipe — the control vanishes and a bottom toast (back-out pop, 3 s) offers Undo
+  function showToastA() { const t = $('#stoast'); $('#stt').textContent = RTL ? 'تم الحذف' : 'Deleted'; $('#sundo').textContent = T('Undo', 'undo'); t.style.display = 'flex';
+    t.animate([{ opacity: 0, transform: 'translateY(120%)' }, { opacity: 1, transform: 'none' }], { duration: D(360), easing: E.back }); window.__mark('toastIn');
+    tTimer = setTimeout(() => { state = 'expired'; window.__mark('toastOut'); t.animate([{ opacity: 1 }, { opacity: 0 }], { duration: D(200), fill: 'forwards' }) }, D(V.toast)) }
+  $('#sundo').addEventListener('click', () => { if (state !== 'gone') return; state = 'idle'; clearTimeout(tTimer); window.__mark('undo:solo'); $('#stoast').style.display = 'none'; kill(); b.style.opacity = 1 });
+  b.addEventListener('pointerdown', e => { if (e.button || state !== 'idle') return; sx = e.clientX; sy = e.clientY; try { if (V.engine === 'raf') b.setPointerCapture(e.pointerId) } catch { } start('ptr') });
+  b.addEventListener('pointerup', () => release('up')); b.addEventListener('pointerleave', () => release('leave'));
+  if (V.engine === 'raf') { b.addEventListener('pointercancel', () => release('cancel')); b.addEventListener('contextmenu', e => e.preventDefault());
+    if (V.slop === '1') b.addEventListener('pointermove', e => { if (held && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) release('slop') }) }
+  // the lift that ends a completed hold also fires `click` on this same element: swallow it, or it undoes at once
+  b.addEventListener('click', e => { if (swallow) { swallow = false; window.__mark('clickSwallowed'); return } if (state === 'gone' && REEL) undo() });
+  if (V.kb === '1') {
+    b.addEventListener('keydown', e => { if (e.key !== ' ' && e.key !== 'Enter') return; if (state === 'gone') return; e.preventDefault(); if (!e.repeat) start('key') });
+    b.addEventListener('keyup', e => { if (e.key !== ' ' && e.key !== 'Enter') return; if (swallow) { e.preventDefault(); swallow = false; return } release('keyup') });
+    b.addEventListener('blur', () => release('blur'));
+    document.addEventListener('keydown', e => { if (e.key === 'z' && (e.ctrlKey || e.metaKey) && state === 'gone') { e.preventDefault(); REEL ? undo() : $('#sundo').click() } }) }
+  b.addEventListener('pointerenter', pause); b.addEventListener('pointerleave', resume); b.addEventListener('focus', pause); b.addEventListener('blur', resume);
+  PROBE_FN = () => ({ p: r3(scaleX(fillEl)), sc: r3(+getComputedStyle(b).scale || 1), w: r1(b.getBoundingClientRect().width), bo: op(b), st: state,
+    lab: state === 'idle' ? (op(lg) > .5 && $$('.ch', lg).every(c => op(c) > .5) ? 1 : 0) : 0, un: op(un), toast: op($('#stoast')),
+    fallen: $$('.ch', lr).filter(c => op(c) < .5).length, ae: document.activeElement === b ? 'btn' : document.activeElement?.tagName, live: $('#live').textContent });
+  const [cx, cy] = ctr(b);
+  const tapClick = () => { ptr('pointerup', b, cx, cy); b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) };   // a real lift fires click
+  const pressFor = async (ms, moves = []) => { ptr('pointerdown', b, cx, cy); let t = 0; for (const [at, dx, dy] of moves) { await wait(at - t); t = at; ptr('pointermove', b, cx + dx, cy + dy) } await wait(ms - t); tapClick() };
+  window.__tgt = 'solo';
+  Object.assign(SC, {
+    tap: async () => { await wait(300); await pressFor(90); await wait(900) },
+    release: async () => { await wait(300); await pressFor(V.hold * .5); await wait(900) },
+    complete: async () => { await wait(300); await pressFor(V.hold + 120); await wait(2000); (REEL ? b : $('#sundo')).click(); await wait(1300) },
+    early: async () => { await wait(300); await pressFor(V.hold + 120); await wait(300); (REEL ? b : $('#sundo')).click(); await wait(1300) },
+    lateUndo: async () => { await wait(300); await pressFor(V.hold + 120); await wait(4500); (REEL ? b : $('#sundo')).click(); await wait(1200) },
+    scroll: async () => { await wait(300); ptr('pointerdown', b, cx, cy); for (let i = 1; i <= 6; i++) { await wait(16); ptr('pointermove', b, cx, cy - i * 4) } ptr('pointercancel', b, cx, cy - 24); ptr('pointerleave', b, cx, cy - 24); await wait(V.hold + 600) },
+    drift: async () => { await wait(300); const mv = []; for (let i = 1; i <= 30; i++) mv.push([i * (V.hold / 30), i, 0]); await pressFor(V.hold + 200, mv); await wait(900) },
+    keys: async () => { await wait(300); b.focus(); key('keydown', b, ' '); for (let i = 0; i < 8; i++) { await wait(V.hold / 8 + 15); key('keydown', b, ' ', { repeat: true }) } await wait(120);
+      key('keyup', b, ' '); await wait(1500); key('keydown', document.activeElement || document.body, 'z', { ctrlKey: true }); await wait(1300) },
+  });
+}
+
+if (M === 'upload') {
+  $('#uT').textContent = T('Upload', 'upload'); $('#zt').textContent = T('Drop files to upload', 'drop'); $('#zor').textContent = T('or', 'or'); $('#browse').textContent = T('browse', 'browse');
+  const zone = $('#zone'), cv = $('#dots'), cx = cv.getContext('2d'), files = $('#files');
+  let depth = 0, over = false, fp = { x: -999, y: -999, tx: -999, ty: -999, a: 0, ta: 0 }, dotLoop = 0;
+  function setOver(o) { if (o === over) return; over = o; zone.classList.toggle('over', o); $('#zt').textContent = o ? T('Release to upload', 'rel') : T('Drop files to upload', 'drop'); window.__mark(o ? 'overOn' : 'overOff'); fp.ta = o ? 1 : 0; kick() }
+  // dot field: a damped follower of the drag point; each dot swells with gaussian proximity
+  const W = zone.clientWidth - 3, H = zone.clientHeight - 3; cv.width = W * devicePixelRatio; cv.height = H * devicePixelRatio; cx.scale(devicePixelRatio, devicePixelRatio);
+  function drawDots() {
+    cx.clearRect(0, 0, W, H); if (V.dots !== '1') return;
+    for (let y = 12; y < H; y += 16) for (let x = 11; x < W; x += 16) {
+      const d2 = (x - fp.x) ** 2 + (y - fp.y) ** 2, g = RM ? 0 : Math.exp(-d2 / 2600) * fp.a;
+      cx.globalAlpha = .18 + .12 * fp.a + .55 * g; cx.fillStyle = '#2f3542'; cx.beginPath(); cx.arc(x, y, 1 + 1.6 * g, 0, 7); cx.fill() } }
+  function kick() { if (!dotLoop) { let l = now(); dotLoop = RAF(function f() { const t = now(), dt = Math.min(64, t - l); l = t, k = RM ? 1 : 1 - Math.pow(1 - .22, dt / 16.67);
+    fp.x += (fp.tx - fp.x) * k; fp.y += (fp.ty - fp.y) * k; fp.a += (fp.ta - fp.a) * (RM ? 1 : 1 - Math.pow(1 - .2, dt / 16.67)); drawDots();
+    if (Math.abs(fp.ta - fp.a) > .005 || Math.hypot(fp.tx - fp.x, fp.ty - fp.y) > .3) dotLoop = RAF(f); else { fp.a = fp.ta; drawDots(); dotLoop = 0 } }) } }
+  drawDots();
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+  zone.addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; setOver(true) });
+  zone.addEventListener('dragleave', e => { if (V.drag === 'naive') { setOver(false); return } depth = Math.max(0, depth - 1); if (!depth) setOver(false) });
+  zone.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); const b = zone.getBoundingClientRect(); fp.tx = e.clientX - b.left; fp.ty = e.clientY - b.top; if (fp.x < -900) { fp.x = fp.tx; fp.y = fp.ty } kick() });
+  zone.addEventListener('drop', e => { e.preventDefault(); depth = 0; setOver(false); window.__mark('drop'); SOLO ? addFile([...e.dataTransfer.files]) : [...e.dataTransfer.files].forEach(addFile) });
+  $('#browse').addEventListener('click', () => { window.__mark('picker'); try { $('#fileIn').click() } catch { } });
+  // --- variable-rate stream (deterministic): bursts, a mid stall, then server processing
+  function plan(seed, stallAt, stallMs, procMs, failAt) {
+    let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647, ev = []; let p = 0, stalled = false;
+    while (p < 1) { if (failAt && p >= failAt) { ev.push([stallMs, 'fail']); return ev }
+      let dt = 50 + rnd() * 190, inc = .015 + rnd() * .075; if (!stalled && p >= stallAt) { dt = stallMs; stalled = true } if (rnd() < .15) { dt = 30; inc *= 2 }
+      p = Math.min(1, p + inc); ev.push([dt, r3(p)]) }
+    ev.push([procMs, 'done']); return ev }
+  const PLANS = { 'photo.jpg': [7, .38, 900, 1100], 'report.pdf': [3, .7, 300, 380], 'scan.tiff': [11, .5, 400, 500, .63] };
+  const FL = []; window.__files = FL;
+  function addFile(f) {
+    if (SOLO) return addSolo(f);
+    const pl = PLANS[f.name] || [5, .5, 400, 400];
+    const li = document.createElement('li'); li.className = 'fr ' + (V.disp === 'tween' ? 'tween' : ''); li.dataset.n = f.name;
+    li.innerHTML = `<span class="fi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/></svg></span>
+      <div class="top"><span>${f.name}</span><span class="pc" aria-hidden="true">0%</span></div><span class="st"><span class="sp"></span><span class="dot"></span><svg class="ck" viewBox="0 0 28 28"><path d="M8 14.5l4 4 8.5-9"/></svg></span>
+      <div style="display:flex;gap:8px;align-items:center"><div class="trk" style="flex:1" role="progressbar" aria-label="${f.name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar"></div></div><button class="rt">${T('Retry', 'retry')}</button></div>`;
+    files.append(li); if (!RM) li.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: D(240), easing: E.out });
+    const o = { n: f.name, li, real: 0, d: 0, state: 'up', attempt: 1, aria: 0, ariaN: 0, procAt: 0, spinAt: 0, pl, last: now() }; FL.push(o);
+    li.querySelector('.rt').addEventListener('click', () => retry(o)); run(o, PRE_FAIL(o)); if (!upLoop) upLoop = RAF(upTick) }
+  const PRE_FAIL = o => o.attempt === 1 ? o.pl[4] : 0;
+  async function run(o, failAt) {
+    const att = o.attempt;
+    for (const [dt, v] of plan(o.pl[0] + att * 31, o.pl[1], o.pl[2], o.pl[3], failAt)) { await wait(dt); if (o.attempt !== att) return;
+      if (v === 'fail') { fail(o); return } if (v === 'done') { done(o); return } o.real = v; window.__mark(`real:${o.n}:${v}`); if (v >= 1) { o.state = 'proc'; o.procAt = now(); window.__mark('bytes:' + o.n) } paintRaw(o) } }
+
+  // ---- solo card: the reel's sequence. % climbs → bar thickens → a blob detaches → shrinks to a dot (the server
+  // phase) → the dot stretches into the ✓ stroke → hold → fade. spd scales every beat (1 = the reel's timings).
+  function addSolo(list) {
+    const n = list.length, name = n > 1 ? `${n} ${RTL ? 'ملفات' : 'files'}` : list[0].name, pl = PLANS[list[0].name] || [5, .5, 400, 400];
+    zone.querySelector('.zi').animate([{ opacity: 1 }, { opacity: 0 }], { duration: D(RM ? 0 : 160), fill: 'forwards' }); zone.classList.add('prog');   // card, border and dots go: a bare stage
+    const li = document.createElement('div'); li.className = 'fr solo' + (V.disp === 'tween' ? ' tween' : ''); li.dataset.n = name;
+    li.innerHTML = `<div class="pc big" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">0%</div><div class="cap">${RTL ? 'جارٍ رفع ' + name : 'Uploading ' + name}</div>
+      <div class="trk"><div class="bar"></div></div>
+      <span class="st"><span class="sp"></span></span><div class="dot blob"></div>
+      <svg class="ck ov" aria-hidden="true"><path pathLength="24"/></svg><button class="rt">${T('Retry', 'retry')}</button>`;
+    zone.append(li); if (!RM) li.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: D(240), delay: D(80), easing: E.out, fill: 'backwards' });
+    const o = { n: name, li, real: 0, d: 0, state: 'up', attempt: 1, aria: 0, ariaN: 0, procAt: 0, spinAt: 0, pl, last: now() }; FL.push(o);
+    li.querySelector('.rt').addEventListener('click', () => retry(o)); run(o, PRE_FAIL(o)); if (!upLoop) upLoop = RAF(upTick) }
+  const SP = () => +V.spd || 1;
+  // the reel's real beats (footage x its 0.30x label): swell 200, detach+rise+shrink 340, dot 100, ✓ 150, hold 50, fade 120
+  const GB = { gather: 567, dot: 80, check: 150, hold: 50, fade: 120 };
+  function geo(o) { const z = zone.getBoundingClientRect(), t = o.li.querySelector('.trk').getBoundingClientRect();
+    const ex = (RTL ? t.left + .045 * innerWidth : t.right - .045 * innerWidth) - z.left, ey = t.top + t.height / 2 - z.top;
+    return { ex, ey, bx: ex + (RTL ? 1 : -1) * .012 * innerWidth, by: .24 * innerHeight - z.top } }   // spec: dot at (end - .057W, .24H)
+  function blobGather(o) {
+    if (o.gather) return o.gather;
+    const blob = o.li.querySelector('.blob'), trk = o.li.querySelector('.trk'), pcEl = pc(o), { ex, ey, bx, by } = geo(o);
+    pcEl.classList.add('proc'); if (o.state === 'proc') pcEl.textContent = T('Processing…', 'proc');
+    if (!RM) pcEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(200), delay: D(300), fill: 'backwards' });
+    const bw = blob.offsetWidth, bh = blob.offsetHeight; blob.style.left = bx - bw / 2 + 'px'; blob.style.top = by - bh / 2 + 'px';
+    if (RM) { blob.style.opacity = 1; blob.style.transform = 'scale(.4)'; return (o.gather = Promise.resolve()) }
+    const k = SP();
+    trk.animate([{ transform: 'none', easing: 'ease-in' }, { transform: `rotate(${RTL ? 4 : -4}deg) scaleY(2.2)`, transformOrigin: RTL ? '100% 50%' : '0 50%', offset: .38, easing: 'ease-out' },
+      { transform: 'scaleY(.72)', offset: .56, easing: 'ease-in-out' }, { transform: 'none', offset: .95 }], { duration: D(GB.gather * k) });   // spec: swells to .28H at the end, gives up the blob (.09H), recovers   // the right end lifts and swells (bar_tmax .28H)
+    o.gAnim = blob.animate([   // the blob swells out of the bar's end, lifts off, then shrinks to a dot
+      { transform: `translate(${ex - bx}px, ${ey - by}px) scale(.35)`, opacity: 0, easing: 'ease-out' },                                   // spec (real ms after done):
+      { transform: `translate(${ex - bx}px, ${ey - by - .12 * innerHeight}px) scale(.8)`, opacity: 1, offset: .38 },  // 216: bulging out of the bar's end
+      { transform: `translate(${ex - bx - .03 * innerWidth}px, ${.54 * innerHeight - by}px) scale(1)`, opacity: 1, offset: .56, easing: 'ease-out' },   // 315: detached, a .154H x .24H oval
+      { transform: `translate(${ex - bx - .04 * innerWidth}px, ${.35 * innerHeight - by}px) scale(.63)`, opacity: 1, offset: .73, easing: 'ease-in' },  // 417: rising, shrinking; 567: the dot
+      { transform: 'scale(.16, .1)', opacity: 1 }], { duration: D(GB.gather * k), fill: 'forwards' }   /* linear overall: the keyframe offsets ARE the reel's beats; each leg eases on its own */);
+    o.gather = o.gAnim.finished.then(() => {
+        window.__mark('dotIn:' + o.n);
+        if (o.state === 'proc') o.pulse = blob.animate([{ transform: 'scale(.16, .1)', opacity: 1 }, { transform: 'scale(.24, .15)', opacity: 1 }, { transform: 'scale(.16, .1)', opacity: 1 }], { duration: D(900), iterations: Infinity, easing: 'ease-in-out' }) });
+    return o.gather }
+  function blobCheck(o) {   // the dot stretches into the long stroke of the ✓, then the short leg; hold; fade
+    const blob = o.li.querySelector('.blob'), ck = o.li.querySelector('.ck path'), { bx, by } = geo(o), k = RM ? 0 : SP();
+    const u = .122 * innerWidth / 54; ck.setAttribute('d', RTL ? `M${bx} ${by} L${bx + 34 * u} ${by + 44 * u} L${bx + 54 * u} ${by + 24 * u}` : `M${bx} ${by} L${bx - 34 * u} ${by + 44 * u} L${bx - 54 * u} ${by + 24 * u}`);   // spec: .1356W x .19H, long stroke first
+    o.li.querySelector('.cap').textContent = RTL ? `تم رفع ${o.n}` : `${o.n} uploaded`;
+    blob.animate([{ opacity: 1 }, { opacity: 0 }], { duration: D(40 * k), delay: D(GB.dot * k), fill: 'forwards' });
+    const draw = ck.animate([{ strokeDashoffset: 24 }, { strokeDashoffset: 0 }], { duration: D(GB.check * k), delay: D(GB.dot * k), easing: 'linear', fill: 'both' });
+    draw.finished.then(() => setTimeout(() => { const f = [{ opacity: 1 }, { opacity: 0 }], d = { duration: D(GB.fade * k), fill: 'forwards' };
+      o.li.animate(f, d).finished.then(() => { o.li.style.visibility = 'hidden'; zone.classList.remove('prog'); const r = zone.querySelector('.zdone'); r.textContent = (RTL ? '✓ تم رفع ' : '✓ ') + o.n + (RTL ? '' : ' uploaded'); r.style.opacity = 1 });   // the reel fades it all; the result line stays
+      zone.querySelector('.zi').animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(240), delay: D(200 * k), fill: 'forwards' }) }, D(GB.hold * k)));
+    return draw.finished }
+  const pc = o => o.li.querySelector('.pc'), bar = o => o.li.querySelector('.bar');
+  function setAria(o, v) { const q = Math.floor(v * 10) * 10; if (q !== o.aria) { o.aria = q; o.ariaN++; o.li.querySelector('[role=progressbar]').setAttribute('aria-valuenow', q) } }   // solo: on the % (the readout)
+  const thick = d => SOLO ? ` scaleY(${(.5 + .5 * Math.max(0, (d - .8) / .2)).toFixed(3)})` : '';   // thin, thickening over the last 20%
+  function paintRaw(o) { if (V.disp === 'follow') return; bar(o).style.transform = `scaleX(${o.real})${thick(o.real)}`; pc(o).textContent = Math.round(o.real * 100) + '%'; setAria(o, o.real) }
+  let upLoop = 0;
+  function upTick() {
+    const t = now();
+    for (const o of FL) { const dt = Math.min(64, t - o.last); o.last = t;
+      if (V.disp === 'follow' && o.state !== 'failed' && (o.d < 1 || (SOLO && (o.bd || 0) < 1))) { const k = RM ? 1 : 1 - Math.pow(1 - V.k, dt / 16.67);
+        let d = o.d + (o.real - o.d) * k; if (o.real - d < .002) d = o.real; o.d = Math.max(o.d, Math.min(d, o.real));
+        const LATE = SOLO && V.late !== '0' ? .83 : 0; if (o.d >= LATE) o.bd = (o.bd || 0) + (o.d - (o.bd || 0)) * (RM ? 1 : 1 - Math.pow(1 - .35, dt / 16.67)); else o.bd = 0;   // reel: empty outline until ~83%, then the bar races in (~150 ms) and follows the %
+        if (o.d - o.bd < .002) o.bd = o.d; bar(o).style.transform = `scaleX(${o.bd})${thick(o.bd)}`; if (o.d < 1) pc(o).textContent = Math.floor(o.d * 100 + 1e-6) + '%'; setAria(o, o.d) }
+      const full = V.disp !== 'follow' || o.d >= 1;
+      // processing phase: words replace the number once the bar is full
+      if ((o.state === 'proc' || o.state === 'doneWait') && full && V.proc !== 'none' && !o.procTxt) { o.procTxt = 1; if (o.state === 'proc') pc(o).textContent = T('Processing…', 'proc') }
+      // spin: spinner only if still pending at 300 ms, held >= 600 ms once shown (house success-morph rule)
+      if (o.state === 'proc' && full && V.proc === 'spin' && V.morph !== 'dotwait' && !o.spinAt && t - o.procAt >= 300) { o.spinAt = t; o.li.querySelector('.sp').style.opacity = 1; window.__mark('spin:' + o.n) }
+      // dotwait: the full bar gathers into the status dot at once; the dot IS the processing indicator
+      if ((o.state === 'proc' || o.state === 'doneWait') && full && (V.morph === 'dotwait' || (V.morph === 'blob' && (o.state === 'doneWait' || V.blobAt === 'bytes'))) && !o.gather) o.gather = V.morph === 'blob' ? blobGather(o) : gather(o, true)
+      // the reel: bytes done -> the % blurs out (480 ms) and the thick bar waits; the blob sequence starts only when the server is done
+      if (V.morph === 'blob' && SOLO && (o.state === 'proc' || o.state === 'doneWait') && full && !o.pout) { o.pout = 1; const e = pc(o);
+        e.animate([{ opacity: 1, filter: 'blur(0)' }, { opacity: 0, filter: 'blur(8px)' }], { duration: D(RM ? 0 : 480), fill: 'forwards' }).finished.then(() => {
+          if (o.state !== 'proc') return; e.classList.add('proc'); e.textContent = T('Processing…', 'proc'); e.animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(200), fill: 'forwards' }) }, () => { }) }
+      if (o.state === 'doneWait' && full && (!o.spinAt || t - o.spinAt >= 600)) morph(o) }
+    upLoop = RAF(upTick) }
+  function done(o) { window.__mark('done:' + o.n); o.state = 'doneWait' }
+  const GT = () => V.morph === 'reel' ? [400, 600, 600] : [200, 220, 280];   // gather, travel, check draw
+  function gather(o, wait) {
+    const dot = o.li.querySelector('.dot'), b = bar(o), [g, tr] = GT();
+    if (RM) { b.style.opacity = .35; dot.style.opacity = 1; return Promise.resolve() }
+    const R = o.li.querySelector('.st').getBoundingClientRect(), T0 = b.getBoundingClientRect();
+    b.animate([{ opacity: 1 }, { opacity: .35 }], { duration: D(g), fill: 'forwards' });
+    const f = document.createElement('div'); f.className = 'fly'; document.body.append(f); const ex = RTL ? T0.left : T0.right - 8, ey = T0.top - 1, tx = R.left + 10, ty = R.top + 10;
+    return f.animate([{ transform: `translate(${ex}px,${ey}px) scale(.2)`, opacity: 0 }, { transform: `translate(${ex}px,${ey}px) scale(1.3)`, opacity: 1 }], { duration: D(g), easing: E.out, fill: 'forwards' }).finished
+      .then(() => f.animate([{ transform: `translate(${ex}px,${ey}px) scale(1.3)` }, { transform: `translate(${(ex + tx) / 2}px,${Math.min(ey, ty) - 14}px) scale(1.1)`, offset: .5 }, { transform: `translate(${tx}px,${ty}px) scale(1)` }], { duration: D(tr), easing: E.move, fill: 'forwards' }).finished)
+      .then(() => { f.remove(); dot.style.opacity = 1; window.__mark('dotIn:' + o.n);
+        if (wait && o.state === 'proc') o.pulse = dot.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: D(900), iterations: Infinity, easing: 'ease-in-out' }) }) }
+  function morph(o) {
+    o.state = 'morph'; window.__mark('morph:' + o.n); const sp = o.li.querySelector('.sp'), dot = o.li.querySelector('.dot'), ck = o.li.querySelector('.ck path'), b = bar(o);
+    sp.style.opacity = 0; o.li.querySelector('[role=progressbar]').setAttribute('aria-valuenow', 100);
+    const label = () => { pc(o).textContent = SOLO ? '' : T('Done', 'done');   // solo: the ✓ is the word
+      say(RTL ? `تم رفع ${o.n}` : `${o.n} uploaded.`) };   // with the check, not before it
+    if (V.morph === 'check' || RM) label();
+    const end = () => { o.state = 'done'; window.__mark('checked:' + o.n) };
+    if (RM) { b.style.opacity = .35; dot.style.opacity = 0; ck.style.strokeDashoffset = 0; end(); return }
+    if (V.morph === 'check') { b.animate([{ opacity: 1 }, { opacity: .35 }], { duration: D(200), fill: 'forwards' }); ck.animate([{ strokeDashoffset: 24 }, { strokeDashoffset: 0 }], { duration: D(320), easing: E.out, fill: 'forwards' }).finished.then(end); return }
+    if (V.morph === 'blob') { if (V.accel !== '0' && o.gAnim && o.gAnim.playState === 'running') o.gAnim.playbackRate = 3;   // done arrived mid-sequence: finish the shrink 3x faster, never make the truth wait
+      (o.gather || blobGather(o)).then(() => { o.pulse?.cancel(); label(); return blobCheck(o) }).then(end); return }
+    const draw = GT()[2];
+    (o.gather || gather(o, false)).then(() => { o.pulse?.cancel(); label(); return Promise.all([dot.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.4)' }], { duration: D(draw * .6), easing: E.in, fill: 'forwards' }).finished,
+      ck.animate([{ strokeDashoffset: 24 }, { strokeDashoffset: 0 }], { duration: D(draw), easing: E.out, fill: 'forwards' }).finished]) }).then(end) }
+  function fail(o) { o.state = 'failed'; window.__mark('fail:' + o.n); o.li.classList.add('failed'); pc(o).textContent = T('Failed', 'failed');
+    o.li.querySelector('.sp').style.opacity = 0; say(RTL ? `فشل رفع ${o.n}` : `${o.n} failed. Retry available.`);
+    if (!RM) o.li.animate([{ transform: 'none' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(-3px)' }, { transform: 'none' }], { duration: D(320), easing: 'cubic-bezier(.36,.07,.19,.97)' }) }
+  function retry(o) { window.__mark('retry:' + o.n); o.pulse?.cancel(); o.li.querySelectorAll('.blob, .ck path, .trk').forEach(e => e.getAnimations().forEach(a => a.cancel())); pc(o).classList.remove('proc'); o.attempt++; o.li.classList.remove('failed'); o.real = 0; o.state = 'up'; o.spinAt = 0; o.bd = 0; o.procTxt = 0; o.gather = null;
+    if (V.reset === 'jump') { o.d = 0; const b = bar(o); b.style.transition = 'none'; b.style.transform = 'scaleX(0)'; b.offsetWidth; b.style.transition = '' } else paintRaw(o);
+    pc(o).textContent = '0%'; run(o, 0) }
+  const dragFile = names => { const dt = new DataTransfer(); names.forEach(n => dt.items.add(new File(['x'.repeat(64)], n, { type: 'application/octet-stream' }))); return dt };
+  let dEl = null;
+  async function dragPath(dt, pts, step = 16) { for (const [x, y] of pts) { const el = document.elementFromPoint(x, y) || document.body;
+      if (el !== dEl) { el.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt, relatedTarget: dEl }));
+        dEl?.dispatchEvent(new DragEvent('dragleave', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt, relatedTarget: el })); dEl = el; window.__mark('enter:' + (el.id || el.className || el.tagName)) }
+      el.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt })); window.__px = [x, y]; await wait(step) } }
+  const line = (a, b, n) => Array.from({ length: n }, (_, i) => [a[0] + (b[0] - a[0]) * (i + 1) / n, a[1] + (b[1] - a[1]) * (i + 1) / n]);
+  const dropAt = (dt, x, y) => { const el = document.elementFromPoint(x, y); el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt })); dEl = null };
+  PROBE_FN = () => { const zb = getComputedStyle(zone).borderTopColor;
+    const zr = zone.getBoundingClientRect(); return { over: zb === 'rgb(47, 107, 255)' ? 1 : (zb === 'rgb(207, 211, 218)' ? 0 : .5), lbl: $('#zt').textContent === T('Release to upload', 'rel') ? 1 : 0, zr: [zr.left, zr.top, zr.right, zr.bottom], px: window.__px, el: dEl?.id || dEl?.className,
+      f: FL.map(o => { const ck = o.li.querySelector('.ck path'), fl = $('.fly');
+        return [o.n, o.real, r3(scaleX(bar(o))), pc(o).textContent, o.state, o.attempt, r3(1 - parseFloat(getComputedStyle(ck).strokeDashoffset) / 24), op(o.li.querySelector('.sp')), op(o.li.querySelector('.dot')) + (fl ? op(fl) : 0), o.ariaN] }) } };
+  Object.assign(SC, {
+    hover: async () => { const dt = dragFile(['photo.jpg']), z = zone.getBoundingClientRect(), ic = ctr($('.zic')), tx = ctr($('#zt')), br = ctr($('#browse'));
+      await wait(150); window.__mark('go'); await dragPath(dt, [[z.left + 20, z.bottom + 60], ...line([z.left + 20, z.bottom + 60], [z.left + 40, z.top + 30], 8)]);
+      await dragPath(dt, [...line([z.left + 40, z.top + 30], ic, 14), ...line(ic, tx, 8), ...line(tx, br, 8), ...line(br, [z.right - 30, z.bottom - 20], 14)]);
+      window.__mark('leaveGo'); await dragPath(dt, line([z.right - 30, z.bottom - 20], [z.right - 30, z.bottom + 80], 6)); await wait(500) },
+    stream: async () => { const dt = dragFile(['photo.jpg', 'report.pdf']), z = zone.getBoundingClientRect();
+      await wait(150); await dragPath(dt, line([z.left + 40, z.bottom + 80], [z.left + 180, z.top + 120], 14)); window.__mark('go'); dropAt(dt, z.left + 180, z.top + 120);
+      await wait(200); for (let i = 0; i < 160; i++) { await wait(50); if (FL.every(o => o.state === 'done')) break } await wait(900) },
+    fail: async () => { const dt = dragFile(['scan.tiff']), z = zone.getBoundingClientRect();
+      await wait(150); await dragPath(dt, line([z.left + 40, z.bottom + 80], [z.left + 180, z.top + 120], 10)); window.__mark('go'); dropAt(dt, z.left + 180, z.top + 120);
+      for (let i = 0; i < 100; i++) { await wait(50); if (FL[0]?.state === 'failed') break } await wait(900); window.__mark('retryGo'); FL[0].li.querySelector('.rt').click();
+      for (let i = 0; i < 120; i++) { await wait(50); if (FL[0].state === 'done') break } await wait(900) },
+    keys: async () => { await wait(150); const b = $('#browse'); b.focus(); window.__mark('go'); window.__focusOK = document.activeElement === b; key('keydown', b, 'Enter'); b.click(); await wait(300) },
+  });
+}
+
+// ================================================================ SLIDER
+if (M === 'slider') {
+  $('#sT').textContent = T('Display', 'display'); $('#sll').textContent = T('Brightness', 'bright');
+  const sl = $('#sl'), th = $('.th', sl), fil = $('.fil', sl), bub = $('.bub', sl), slv = $('#slv');
+  let tl = 0, tdir = 1, lagX = null; const tail = document.createElement('div'); tail.className = 'tail'; sl.insertBefore(tail, th);
+  let val = 40, held = false, kbShow = 0, thX = 0, buX = 0, vel = 0, str = 0, shown = false, lastT = now();
+  const Wd = () => sl.clientWidth, xOf = v => (RTL ? 1 - v / 100 : v / 100) * Wd();
+  const vOf = cx => { const b = sl.getBoundingClientRect(); let f = (cx - b.left) / b.width; if (RTL) f = 1 - f; return Math.round(Math.max(0, Math.min(1, f)) * 100) };
+  function setVal(v) { v = Math.max(0, Math.min(100, v)); if (v === val) return; val = v; sl.setAttribute('aria-valuenow', v); sl.setAttribute('aria-valuetext', v + '%'); slv.textContent = v + '%'; text(v) }
+  sl.setAttribute('aria-valuenow', val); sl.setAttribute('aria-valuetext', val + '%'); slv.textContent = val + '%';
+  // bubble text: plain swap, or per-digit roll (only the digits that changed, 200 ms)
+  let shownTxt = '';
+  let text = function (v) { const s = String(v); if (V.digits !== 'roll' || RM) { bub.textContent = s; shownTxt = s; return }
+    const old = shownTxt; shownTxt = s; let slots = $$('.sl', bub); while (slots.length < s.length) { const e = document.createElement('span'); e.className = 'sl'; e.innerHTML = '<i></i>'; bub.prepend(e); slots = $$('.sl', bub) } while (slots.length > s.length) { slots[0].remove(); slots = $$('.sl', bub) }
+    const up = v > +old; s.split('').forEach((c, i) => { const sl = slots[i], cur = sl.lastElementChild; if (cur.textContent === c) return; const n = document.createElement('i'); n.textContent = c; sl.append(n);
+      $$('i', sl).slice(0, -1).forEach(o => { o.getAnimations().forEach(a => a.cancel()); o.animate([{ transform: 'translateY(0)' }, { transform: `translateY(${up ? -100 : 100}%)` }], { duration: D(200), easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }).finished.then(() => o.remove(), () => { }) });
+      n.animate([{ transform: `translateY(${up ? 100 : -100}%)` }, { transform: 'translateY(0)' }], { duration: D(200), easing: 'cubic-bezier(.2,.8,.2,1)' }) }) }
+  // reel-faithful rolling digits on two fixed nodes per column (no DOM churn). Only a changed column rolls; a column
+  // that changes again while it is still rolling SNAPS (roll cancelled, new digit at rest), so a fast drag never shows
+  // a stale or half-way digit for long.  r200: the house clock rule as written (200 ms, full travel, no snap)
+  // r120s: 120 ms full travel + snap-when-busy   nudge: new digit from 35% below in 100 ms, old fades in 60 ms + snap
+  const RD = { r200: [200, 100, 0, 0], r120s: [120, 100, 1, 0], r120c: [120, 100, 1, .45], nudge: [100, 35, 1, 0], reel: [60, 100, 1, .22], reel0: [60, 100, 1, 0] }[V.digits];   // reel: full height, 60 ms (footage 0.22x)   // 4th: the roll starts this far along (old digit already out of its slot)
+  if (RD) {
+    const [dur, travel, snap, st0] = RD; let cols = [];
+    const build = n => { bub.innerHTML = ''; cols = []; for (let i = 0; i < n; i++) { const e = document.createElement('span'); e.className = 'sl'; e.innerHTML = '<i></i><i></i>'; bub.append(e); cols.push({ cur: e.children[1], old: e.children[0], t: -1e9 }) } };
+    text = function (v) { const s = String(v), prev = shownTxt; shownTxt = s; if (cols.length !== s.length) build(s.length);
+      const up = !prev || v > +prev, t = now();
+      [...s].forEach((c, i) => { const col = cols[i]; if (col.cur.textContent === c) return;
+        col.old.textContent = col.cur.textContent; col.cur.textContent = c; col.cur.getAnimations().forEach(a => a.cancel()); col.old.getAnimations().forEach(a => a.cancel());
+        const busy = t - col.t < dur; col.t = t;
+        if (RM || !col.old.textContent || (snap && busy)) { col.old.style.opacity = 0; col.cur.style.opacity = 1; col.cur.style.transform = 'none'; return }
+        col.old.style.opacity = 1; const sg = up ? 1 : -1;
+        col.cur.animate([{ transform: `translateY(${sg * travel * (1 - st0)}%)`, opacity: travel < 100 ? 0 : 1 }, { transform: 'none', opacity: 1 }], { duration: D(dur * (1 - st0 * .5)), easing: 'cubic-bezier(.2,.8,.2,1)' });
+        col.old.animate([{ transform: `translateY(${-sg * travel * st0}%)`, opacity: 1 }, { transform: `translateY(${-sg * travel}%)`, opacity: travel < 100 ? 0 : 1 }], { duration: D(travel < 100 ? 60 : dur), easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }) }) } }
+  text(val);
+  function show(on) { if (on === shown) return; shown = on; window.__mark(on ? 'bubIn' : 'bubOut');
+    const inD = RM ? 120 : V.pop === 'back' ? 320 : 140, outD = RM ? 100 : 100;
+    bub.style.transition = on ? `opacity ${D(RM ? inD : Math.min(inD, 120))}ms ${E.out}, scale ${D(inD)}ms ${V.pop === 'back' ? E.back : E.out}` : `opacity ${D(outD)}ms ${E.in}, scale ${D(outD)}ms ${E.in}`;
+    bub.style.opacity = on ? 1 : 0; bub.style.scale = on ? 1 : (RM ? 1 : V.pop === 'back' ? .86 : .6) }
+  if (RM) bub.style.scale = 1; else if (V.pop === 'back') bub.style.scale = .86;
+  thX = buX = xOf(val); lagX = thX;
+  function tick() {
+    const t = now(), dt = Math.min(64, t - lastT); lastT = t; const tgt = xOf(val), prev = thX;
+    if (V.thumb === 'follow' && !RM) thX += (tgt - thX) * (1 - Math.pow(1 - V.k, dt / 16.67)); else thX = tgt;
+    if (Math.abs(tgt - thX) < .2) thX = tgt;
+    if (V.bub === 'follow' && !RM) buX += (thX - buX) * (1 - Math.pow(1 - V.bk, dt / 16.67)); else buX = thX;
+    if (!shown) buX = thX;
+    vel = dt ? (thX - prev) / dt : 0;
+    // the reel's comet: the fill's thick end trails the thumb through a damped follower (tau 160 ms, measured from the
+    // comet's decay after the drag stops); the wedge spans the lag, tapering from the bar's thickness to the disc's
+    if (V.stretch === 'tail' && SOLO && !RM) { lagX += (thX - lagX) * (1 - Math.exp(-dt / (+V.ct || 160))); if (!held && Math.abs(thX - lagX) < .5) lagX = thX; tl = Math.min(Wd() * .6, Math.abs(thX - lagX) * (+V.cgain || 1.7)); tdir = thX >= lagX ? 1 : -1 }   // x1.7: the reel's track spans ~1.7x more screen than ours (its camera is zoomed), so the same lag in value covers more px
+    else if (V.stretch === 'tail' && !RM) { const tg = Math.min(Wd() * .33, Math.abs(vel) * 120); tl += (tg - tl) * (1 - Math.pow(1 - .25, dt / 16.67)); if (Math.abs(vel) > .01) tdir = Math.sign(vel); if (tl < .5) tl = 0 } else tl = 0;   // the comet: up to 3/4 of the track
+    // one black drop: the wedge starts at the disc's centre and reaches .6R past its edge before the lag even begins, so
+    // a decaying comet ends as the reel's short point; over the empty track it tapers to a point, over the fill to the bar
+    const TH = th.offsetHeight, TT = fil.offsetHeight, a0 = (TH - TT) / 2, a1 = (TH + TT) / 2, L = tl > .5 ? tl + TH * .3 : 0;
+    tail.style.transform = `translateX(${tdir > 0 ? thX - L : thX}px) scaleX(${L / 100})`;
+    tail.style.clipPath = tdir > 0 ? `polygon(0 ${a0}px,100% 0,100% ${TH}px,0 ${a1}px)` : `polygon(0 0,100% ${TH / 2}px,0 ${TH}px)`;
+    if (V.stretch === '1' && !RM) { const s = Math.min(.45, Math.abs(vel) * (+V.sg || .5)); str += (s - str) * (1 - Math.pow(1 - .3, dt / 16.67)) } else str = 0;
+    const PADX = SOLO ? 6 : 22, bw = bub.offsetWidth, lo = -PADX + 4 + bw / 2, hi = Wd() + PADX - 4 - bw / 2;   // keep the bubble inside the card
+    const bx = V.clamp === '0' ? buX : Math.max(lo, Math.min(hi, buX));
+    th.style.transform = `translateX(${thX}px) scale(${1 + str}, ${1 - str * .35})`;
+    fil.style.transform = `scaleX(${(RTL ? Wd() - thX : thX) / Wd()})`;
+    bub.style.translate = `${bx - bw / 2 + 22}px 0`;
+    RAF(tick) }
+  RAF(tick);
+  if (SOLO && !RM) { $('.trk', sl).animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(130), fill: 'backwards' }); fil.animate([{ opacity: 0 }, { opacity: 1 }], { duration: D(130), fill: 'backwards' });
+    th.animate([{ opacity: 0, background: '#b9b9bd' }, { opacity: 1, background: '#b9b9bd', offset: .5 }, { opacity: 1, background: '#231f22' }], { duration: D(260), delay: D(130), fill: 'backwards' }) }   // the reel: track first, then a grey disc that darkens
+  sl.addEventListener('pointerdown', e => { held = true; try { sl.setPointerCapture(e.pointerId) } catch { } window.__mark('down'); setVal(vOf(e.clientX)); show(true) });
+  sl.addEventListener('pointermove', e => { if (held) setVal(vOf(e.clientX)) });
+  const up = () => { if (!held) return; held = false; window.__mark('up'); show(false) };
+  sl.addEventListener('pointerup', up); sl.addEventListener('pointercancel', up);
+  sl.addEventListener('keydown', e => { const st = e.shiftKey ? 10 : 1, f = RTL ? -1 : 1;
+    const m = { ArrowRight: val + st * f, ArrowUp: val + st, ArrowLeft: val - st * f, ArrowDown: val - st, PageUp: val + 10, PageDown: val - 10, Home: 0, End: 100 }[e.key];
+    if (m == null) return; e.preventDefault(); window.__mark('key:' + e.key); setVal(m);
+    if (V.kbBub === '1') { show(true); clearTimeout(kbShow); kbShow = setTimeout(() => { if (!held) show(false) }, D(900)) } });
+  sl.addEventListener('blur', () => { clearTimeout(kbShow); if (!held) show(false) });
+  const readTxt = () => { if (V.digits === 'plain' || RM) return bub.textContent;   // a column is readable when one digit sits within 20% of rest, mostly opaque
+    return [...bub.querySelectorAll('.sl')].map(c => { const sr = c.getBoundingClientRect(); const d = [...c.querySelectorAll('i')].find(n => n.textContent && Math.abs(n.getBoundingClientRect().top - sr.top) < sr.height * .2 && +getComputedStyle(n).opacity > .5); return d ? d.textContent : '?' }).join('') };
+  PROBE_FN = () => { const tb = th.getBoundingClientRect(), bb = bub.getBoundingClientRect();
+    return { vw: innerWidth, tl: r1(tl), lag: r1(lagX), thx: r1(thX), v: val, px: window.__px ?? null, th: r1(tb.left + tb.width / 2), thw: r1(tb.width), bub: [r1(bb.left + bb.width / 2), op(bub), r3(+getComputedStyle(bub).scale || 1), readTxt(), r1(bb.left), r1(bb.right)], vt: sl.getAttribute('aria-valuetext'), ae: document.activeElement === sl } };
+  const pt = v => { const b = sl.getBoundingClientRect(); return b.left + (RTL ? 1 - v / 100 : v / 100) * b.width };
+  const yc = () => ctr(sl)[1];
+  async function drag(path, hold = 0) { const [v0] = path[0]; let x = pt(v0); window.__px = x; ptr('pointerdown', sl, x, yc()); let t = 0;
+    for (let i = 1; i < path.length; i++) { const [va, ta] = path[i - 1], [vb, tb, lin] = path[i]; for (let s = ta + 8; s <= tb; s += 8) { await wait(8); const k = (s - ta) / (tb - ta), e = lin ? k : k < .5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2; x = pt(va + (vb - va) * e); window.__px = x; ptr('pointermove', sl, x, yc()) } }
+    await wait(hold); window.__px = null; ptr('pointerup', sl, x, yc()) }
+  Object.assign(SC, {
+    drag: async () => { await wait(200); await drag([[20, 0], [90, 900]], 300); await wait(700) },
+    flick: async () => { await wait(200); await drag([[30, 0], [85, 160]], 0); await wait(700) },
+    reel: async () => { await wait(450); await drag([[49, 0], [7, 180], [8, 400], [13, 572], [88, 785, 1], [90, 843]], 150); await wait(600) },   // the reel's gesture in real time (footage x its speed labels)
+    tap: async () => { await wait(200); await drag([[60, 0], [60, 80]], 0); await wait(700) },
+    edge: async () => { await wait(200); await drag([[50, 0], [0, 500], [0, 700], [100, 1500]], 250); await wait(700) },
+    keys: async () => { await wait(200); sl.focus(); for (let i = 0; i < 8; i++) { key('keydown', sl, 'ArrowRight'); await wait(90) } key('keydown', sl, 'ArrowRight', { shiftKey: true }); await wait(120); key('keydown', sl, 'End'); await wait(300);
+      key('keydown', sl, 'Home'); await wait(1300); sl.blur(); await wait(300) },
+  });
+}
+</script></body></html>
