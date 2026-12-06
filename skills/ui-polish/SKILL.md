@@ -122,6 +122,13 @@ Then:
      its tint, not on white: >= 4.5:1. *(a till: every normal order carried a red "Jahez" chip,
      so normal orders read as alerts; the alert's red-on-pink text was washed out.)*
    - **A disabled control says why, in words** beside it. A greyed button with no reason is a bug.
+   - **Images at honest size.** A screenshot, diagram or photo is never shown larger than its
+     natural pixel size (no upscaling blur), and an instructional screenshot is at most ~520px or
+     60% of the text column on desktop (full width only on phone), cropped tight to the part the
+     step talks about, start-aligned with its text, tap/click to open full size. Check it: in the
+     rendered page compare each image's displayed width with `naturalWidth` and with its column.
+     *(an install guide stretched a Windows SmartScreen dialog across a 1,100px card: huge,
+     blurry, and it buried the step text; every check passed and the designer caught it.)*
 5. **Answer the page's question with devices, and say what data they need.** Write the one
    question the screen answers, pick its archetype in [screen patterns](reference/screen-patterns.md),
    and replace text with devices (stepper, threshold meter, split well, key figure with comparison,

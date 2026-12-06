@@ -60,6 +60,11 @@ For each friction point, name the mechanism so the recommendation is arguable, n
 - **Recognition over recall** — people find faster than they remember. Making a returning user re-scan a full grid or re-derive their path every time is recall tax. *Fix: surface recent / pinned / last-used entries so they recognize their route; on return, lead with the fast known path (e.g. Face ID) over re-entry.*
 - **Value & cost legibility** — if what they get (or what it costs) isn't obvious before the ask, people defer. A surprise at the end is the top killer. *Fix: make the benefit and the price visible before the commitment step.*
 
+**Scale check (always, on rendered screenshots):** an image that dominates the viewport while
+the instruction it illustrates is a line of text, or any image displayed wider than its natural
+size or than ~60% of its text column on desktop, is a finding: it pushes the actual step out of
+view and reads as unfinished. Name the image and the size it should be.
+
 ### 4. Prioritize — impact × effort, tied to the goal
 Rank the findings. High-impact + low-effort first (the copy fix, the removed field, the moved button, the missing next-step link), bigger bets flagged as bigger bets (re-sequencing a flow, adding a guest path). Each recommendation names: the friction, the principle, the concrete change, and the expected effect on *this page's* goal *for its real viewer*. Be honest about uncertainty — "likely helps completion; worth an A/B test" beats a fake precise number.
 

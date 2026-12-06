@@ -70,7 +70,7 @@ Facts only: report failing tests or skipped steps as they are, never as "mostly 
 
 ## Verifying, integrating, closing
 
-- Don't take "done" on faith. For UI work that means opening the screenshots yourself and applying the ship-check visual rubric, not reading the report. Read each report and diff summary; re-run the suite and linter on the teammate's branch yourself (read-only). For risky or wide changes, spawn a fresh read-only verifier teammate to review the diff against the task.
+- Don't take "done" on faith. For UI work that means opening the screenshots yourself and applying the ship-check visual rubric, not reading the report. Judge them as a designer would before giving the user a link: scale (images no larger than their natural size or ~60% of the column), crop, hierarchy, and whether the first screen shows the thing the user came for. "All checks passed" is not "it looks right". Read each report and diff summary; re-run the suite and linter on the teammate's branch yourself (read-only). For risky or wide changes, spawn a fresh read-only verifier teammate to review the diff against the task.
 - **Teammates commit on their branch and do not push to the main branch** unless the user opted in. Integration follows the checklist in the template: one branch at a time, checks after each merge, then a full suite and a cross-teammate end-to-end run on merged `HEAD`. Testing each slice alone does not prove the whole.
 - Before declaring complete: all teammates reported, no open questions, merged-`HEAD` checks pass, ledger updated. Finish with the status block and what is left for the user (pushes, merges, deploys are the user's call unless they said otherwise; if they allowed it, integrate yourself via a teammate, never by hand-editing).
 
