@@ -74,6 +74,18 @@ uses, hand-rolled widgets beside a kit that already has them. Before writing mar
 7. **Motion is part of the build — invoke `animate` yourself** once the markup is in. Every built
    screen ships with the house motion system (per-element entrance, data draw-ins, hover/press,
    overlays); the user should never have to ask for it.
+   - **A new component, screen or overlay:** run `animate` on it. Always.
+   - **A changed component that has no motion yet:** run `animate` on it too. Check the file before
+     deciding. Web: no `<Transition`, `transition`/`animation` rule, `gsap`, `.animate(` or motion
+     directive. Flutter: no `Animated*`, `AnimationController`, `Hero` or `flutter_animate`. If none
+     is there, it has no motion.
+   - **A changed component that already moves:** leave its motion alone unless your change broke
+     it (a new element that pops in while its siblings stagger counts as broken).
+   - Don't pre-judge "this one shouldn't move". That is `animate`'s restraint gate, and "no motion"
+     is one of its answers. Hand it over and report what it decided.
+   - End the build with one line: `Motion: <component> → <what animate added | animate's gate: no
+     motion, because …>`, one entry per new or changed component. A missing `Motion:` line means
+     this step was skipped.
 8. **Look at it before you say done.** Screenshot the screen at 390, 834 and 1440 wide, and in
    Arabic/RTL (web: the `browse` skill or Playwright; Flutter: emulator or golden screenshots).
    Scan the whole frame once before focusing on the changed element. Compare against the sibling
@@ -160,6 +172,10 @@ working in Dart is noise. The Flutter equivalents of the rows above:
 
 Pick the rows that fit what you actually found — don't pad the table to look thorough. If the UI is genuinely fine, say so.
 
+A reviewed component with no motion (check as in Build mode step 7) gets a row too: Before `no
+motion`, After `run animate`, Why: what the user loses (no feedback on the tap, content popping in).
+Don't write the motion yourself; `animate` owns it.
+
 ## Checklist before you call it done
 
 - [ ] Text meets contrast minimums (4.5:1 body, 3:1 large/UI) in **every** theme the app ships, not just the default one.
@@ -179,3 +195,5 @@ Pick the rows that fit what you actually found — don't pad the table to look t
 - [ ] Every changed region was measured against its immediate visual neighbours at phone, tablet, desktop, and RTL widths; no distinct controls or surfaces touch at 0px unless the design intentionally joins them.
 - [ ] Reference-led work has paired, same-state evidence for every criticized element; both the computed values and the visible crop agree.
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.
+- [ ] Every new component, and every changed one that had no motion, went through `animate`, and
+      the `Motion:` line says what it decided for each.
