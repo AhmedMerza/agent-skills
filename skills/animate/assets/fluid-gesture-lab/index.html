@@ -1,0 +1,215 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fluid gesture lab</title>
+<!--
+  Two recipes, each BEFORE (the common wrong version) beside AFTER (the recipe):
+    1. momentumSnap — drag release projects the resting point from the finger's velocity, snaps to the
+       nearest PROJECTED item, and springs there seeded with that velocity.
+       Before: snaps to the item nearest the release position with a fixed 300 ms ease (drops velocity).
+    2. depthOverlay — opening a sheet recedes the page (scale, rounded clip, scrim) from ONE spring value.
+       Before: the sheet fades in over a static page with fresh keyframes (jumps when interrupted).
+  Query params: rtl=1 · demo=carousel|overlay (default both) · slow=N (slow-motion clock, for screenshots). Reduced motion comes from the media query.
+  Harness: run.mjs. One frame loop steps every instance, then logs what the DOM shows (window.__log).
+-->
+<style>
+  :root { --bg: #e9e7e2; --ink: #1d1b18; --muted: #6b665e; --card: #fff; --accent: #2f5bea; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 14px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); padding: 16px; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; margin-bottom: 24px; }
+  .col { width: 360px; }
+  .phone { position: relative; width: 360px; height: 560px; border-radius: 28px; overflow: hidden; background: #111; }
+  /* carousel */
+  .stage { position: absolute; inset: 0; background: #f6f4ef; display: flex; flex-direction: column; justify-content: center; }
+  .viewport { overflow: hidden; touch-action: pan-y; cursor: grab; padding: 12px 0; }
+  .track { display: flex; gap: 20px; padding-inline: 70px; will-change: transform; }
+  .card { flex: none; width: 220px; height: 300px; border-radius: 22px; color: #fff; padding: 18px; font-weight: 600; font-size: 20px;
+    display: flex; align-items: flex-end; box-shadow: 0 10px 30px rgb(0 0 0 / .18); user-select: none; }
+  .dots { display: flex; justify-content: center; gap: 7px; margin-top: 16px; }
+  .dots i { width: 7px; height: 7px; border-radius: 4px; background: #c9c4ba; transition: background .15s, transform .15s; }
+  .dots i.on { background: var(--ink); transform: scale(1.35); }
+  .nav { display: flex; justify-content: center; gap: 12px; margin-top: 14px; }
+  button { font: inherit; border: 0; border-radius: 999px; padding: 9px 16px; background: var(--ink); color: #fff; cursor: pointer; }
+  button.ghost { background: #ddd8ce; color: var(--ink); }
+  /* overlay */
+  .page { position: absolute; inset: 0; background: #f6f4ef; padding: 22px 18px; transform-origin: 50% 0; will-change: transform; }
+  .page h3 { font-size: 22px; margin-bottom: 12px; }
+  .tile { height: 86px; border-radius: 16px; background: #fff; margin-bottom: 12px; box-shadow: 0 1px 3px rgb(0 0 0 / .08); padding: 14px; color: var(--muted); }
+  .scrim { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; }
+  .scrim.live { pointer-events: auto; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; height: 300px; background: var(--card); border-radius: 22px 22px 0 0;
+    padding: 12px 18px 18px; box-shadow: 0 -12px 40px rgb(0 0 0 / .28); will-change: transform, opacity; visibility: hidden; }
+  .sheet.live { visibility: visible; }
+  .grab { width: 38px; height: 5px; border-radius: 3px; background: #d4cfc5; margin: 0 auto 14px; }
+  .share { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 8px; text-align: center; font-size: 12px; color: var(--muted); }
+  .share span { display: block; width: 52px; height: 52px; border-radius: 16px; margin: 0 auto 6px; background: #ece8df; }
+</style></head>
+<body>
+<div class="row" data-demo="carousel">
+  <div class="col"><h2>Before — snaps to the item nearest the finger, fixed 300 ms ease</h2><div class="phone" id="c-before"></div></div>
+  <div class="col"><h2>After — momentum projection, spring seeded with release velocity</h2><div class="phone" id="c-after"></div></div>
+</div>
+<div class="row" data-demo="overlay">
+  <div class="col"><h2>Before — sheet fades in over a static page</h2><div class="phone" id="o-before"></div></div>
+  <div class="col"><h2>After — page recedes; one spring drives all</h2><div class="phone" id="o-after"></div></div>
+</div>
+<script>
+const Q = new URLSearchParams(location.search), RTL = Q.get('rtl') === '1', SLOW = +Q.get('slow') || 1
+const clock = { now: 0 }                       // lab time: real ms ÷ SLOW
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches
+if (RTL) document.documentElement.dir = 'rtl'
+if (Q.get('demo')) document.querySelectorAll('[data-demo]').forEach(r => { if (r.dataset.demo !== Q.get('demo')) r.remove() })
+const log = []; window.__log = log; window.__mark = m => log.push({ t: performance.now(), mark: m })
+
+// ---- shared physics -------------------------------------------------------------------------
+// Spring in Apple's terms (response = period in s, damping = ratio). Mass 1. Units: whatever x is in, v in x/s.
+const springK = (response, damping) => ({ k: (2 * Math.PI / response) ** 2, c: 4 * Math.PI * damping / response })
+function stepSpring(s, cfg, dtMs) {          // semi-implicit Euler in ≤1 ms substeps: stable at any frame rate
+  const n = Math.ceil(dtMs), h = dtMs / n / 1000
+  for (let i = 0; i < n; i++) { const a = -cfg.k * (s.x - s.to) - cfg.c * s.v; s.v += a * h; s.x += s.v * h }
+}
+// Momentum projection (WWDC 2018 "Designing Fluid Interfaces"): where would the content come to rest if it
+// decelerated at `rate` per ms? Exponential decay sums to v·rate/(1−rate).
+const DECAY = 0.993                                         // per ms: τ = rate/(1−rate) ≈ 142 ms
+const project = (pos, vPerS) => pos + (vPerS / 1000) * DECAY / (1 - DECAY)
+// The spring that coasts like that decay: critically damped with response = π·τ. Then the only extra
+// force at release is the rounding to the nearest item, so the speed carries straight through.
+const SNAP = springK(Math.PI * (DECAY / (1 - DECAY)) / 1000, 1)
+// Finger velocity over the last 100 ms of pointer events; 0 if the finger rested > 60 ms before lifting.
+function fingerVelocity(samples, tUp) {
+  const last = samples.at(-1); if (!last || tUp - last.t > 60) return 0
+  const win = samples.filter(s => last.t - s.t <= 100), first = win[0]
+  return last.t > first.t ? (last.x - first.x) / (last.t - first.t) * 1000 : 0   // px/s
+}
+
+// ---- carousel --------------------------------------------------------------------------------
+const PITCH = 240, N = 10, HUES = [12, 38, 160, 200, 228, 262, 300, 335, 90, 185]
+function carousel(root, mode) {
+  root.innerHTML = `<div class="stage"><div class="viewport" tabindex="0" role="group" aria-roledescription="carousel" aria-label="Cards">
+    <div class="track">${HUES.map((h, i) => `<div class="card" style="background:linear-gradient(150deg,hsl(${h} 70% 58%),hsl(${h + 30} 65% 38%))">Card ${i + 1}</div>`).join('')}</div></div>
+    <div class="dots">${HUES.map(() => '<i></i>').join('')}</div>
+    <div class="nav"><button class="ghost" data-d="-1" aria-label="Previous">‹</button><button class="ghost" data-d="1" aria-label="Next">›</button></div></div>`
+  const vp = root.querySelector('.viewport'), track = root.querySelector('.track'), dots = [...root.querySelectorAll('.dots i')]
+  const dir = RTL ? -1 : 1, max = (N - 1) * PITCH
+  const s = { x: 0, v: 0, to: 0 }                // x = scroll position in px (item i rests at i·PITCH)
+  let drag = null, anim = null, idx = -1
+  const band = p => p < 0 ? -(-p * 120 / (120 - p)) : p > max ? max + (p - max) * 120 / (120 + p - max) : p
+  const render = () => {
+    track.style.transform = `translateX(${-dir * s.x}px)`
+    const i = Math.max(0, Math.min(N - 1, Math.round(s.x / PITCH))); if (i !== idx) { dots[idx]?.classList.remove('on'); dots[i].classList.add('on'); idx = i }
+  }
+  const settleTo = (target, vPerS) => {
+    s.to = Math.max(0, Math.min(N - 1, target)) * PITCH
+    if (RM) { s.x = s.to; s.v = 0; anim = null; render(); return }     // reduced motion: no travel, the dot still moves
+    // skip: the part of the next frame that elapsed BEFORE the finger lifted — integrating it too made a half-frame jump
+    if (mode === 'after') { s.v = vPerS; anim = { kind: 'spring', skip: (performance.now() - last) / SLOW } }
+    else anim = { kind: 'ease', from: s.x, t0: clock.now }   // BEFORE: fixed-duration ease, velocity dropped
+  }
+  vp.addEventListener('pointerdown', e => {
+    if (drag) return                               // a second finger never takes over
+    try { vp.setPointerCapture(e.pointerId) } catch {}   // keeps a fast throw alive outside the element
+    anim = null; s.v = 0                           // catch it mid-flight: it stops under the finger, no jump
+    drag = { id: e.pointerId, x0: e.clientX, p0: s.x, raw: s.x, samples: [{ t: e.timeStamp, x: s.x }] }
+  })
+  vp.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return
+    drag.raw = drag.p0 - dir * (e.clientX - drag.x0)          // the content under the finger binds 1:1
+    s.x = band(drag.raw); drag.samples.push({ t: e.timeStamp, x: drag.raw }); drag.samples = drag.samples.filter(q => e.timeStamp - q.t <= 150)
+    render()
+  })
+  const up = e => {
+    if (!drag || e.pointerId !== drag.id) return
+    const v = fingerVelocity(drag.samples, e.timeStamp); drag = null
+    if (mode === 'after') settleTo(Math.round(project(s.x, v) / PITCH), v)
+    else settleTo(Math.round(s.x / PITCH), 0)
+    window.__mark(`${root.id}:release v=${(v / 1000).toFixed(3)}`)
+  }
+  vp.addEventListener('pointerup', up); vp.addEventListener('pointercancel', up)
+  const nudge = d => settleTo(Math.round(s.to / PITCH) + d, s.v)       // keeps the current velocity: retarget, never restart
+  root.querySelectorAll('[data-d]').forEach(b => b.onclick = () => nudge(+b.dataset.d))
+  vp.addEventListener('keydown', e => { if (e.key === 'ArrowRight') nudge(dir); if (e.key === 'ArrowLeft') nudge(-dir) })
+  render()
+  return {
+    step(now, dt) {
+      if (!anim) return
+      if (anim.kind === 'spring') {
+        stepSpring(s, SNAP, Math.max(0, dt - anim.skip)); anim.skip = 0
+        if (Math.abs(s.x - s.to) < .3 && Math.abs(s.v) < 8) { s.x = s.to; s.v = 0; anim = null }
+      } else {
+        const p = Math.min(1, (now - anim.t0) / 300), e = 1 - (1 - p) ** 3
+        s.x = anim.from + (s.to - anim.from) * e; if (p === 1) anim = null
+      }
+      render()
+    },
+    probe() { const r = track.getBoundingClientRect(), o = root.getBoundingClientRect(); return { x: +(r.left - o.left).toFixed(2), idx, drag: !!drag } },
+  }
+}
+
+// ---- overlay ---------------------------------------------------------------------------------
+const OPEN = springK(0.45, 1), CLOSE = springK(0.32, 1)   // critically damped: a receding page must not bounce
+const FADE = springK(0.18, 1)                             // reduced motion: a short opacity-only fade
+function overlay(root, mode) {
+  root.innerHTML = `<div class="page"><h3>Weekend plans</h3><div class="tile">A note</div><div class="tile">A photo set</div><div class="tile">A checklist</div>
+    <button class="open">Share…</button></div><div class="scrim"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Share"><div class="grab"></div>
+    <div class="share">${['Copy link', 'Message', 'Mail', 'Notes', 'Print', 'Save', 'More', 'Close'].map(l => `<button class="ghost" style="background:none;padding:0;color:inherit"><span></span>${l}</button>`).join('')}</div></div>`
+  const page = root.querySelector('.page'), scrim = root.querySelector('.scrim'), sheet = root.querySelector('.sheet'), H = 300
+  const s = { x: 0, v: 0, to: 0 }                 // x = progress 0 closed … 1 open; v in progress/s
+  let anim = null, fade = null; const opener = root.querySelector('.open')
+  const render = p => {                           // AFTER: every visual is a pure function of ONE value
+    const q = Math.max(0, p)                      // (critically damped, but keep scale ≤ 1 if a config ever overshoots)
+    if (!RM) {
+      page.style.transform = `translateY(${12 * q}px) scale(${1 - 0.06 * q})`
+      page.style.clipPath = `inset(0 round ${28 + 6 * q}px)`
+      sheet.style.transform = `translateY(${(1 - p) * (H + 40)}px)`
+    }
+    scrim.style.opacity = 0.38 * q
+    sheet.style.opacity = RM ? q : 1              // reduced motion: no travel, no recede — the fade is the cue
+    const live = p > 0.001 || s.to === 1; sheet.classList.toggle('live', live); scrim.classList.toggle('live', s.to === 1)
+  }
+  const set = open => {
+    window.__mark(`${root.id}:${open ? 'open' : 'close'}`)
+    if (mode === 'after') { s.to = open ? 1 : 0; anim = RM ? FADE : open ? OPEN : CLOSE; render(s.x) }   // retarget: keeps x AND v
+    else {                                        // BEFORE: fresh keyframes each time — closing mid-open restarts at full opacity
+      sheet.classList.add('live'); fade?.cancel()
+      fade = sheet.animate({ opacity: open ? [0, 1] : [1, 0] }, { duration: RM ? 0 : 250 * SLOW, easing: 'ease-out', fill: 'forwards' })
+      if (!open) fade.finished.then(() => sheet.classList.remove('live'), () => {})
+    }
+    if (open) sheet.querySelector('button').focus({ preventScroll: true }); else opener.focus({ preventScroll: true })
+  }
+  root.querySelector('.open').onclick = () => set(true)
+  scrim.onclick = () => set(false)
+  sheet.querySelectorAll('button').forEach(b => b.onclick = () => set(false))
+  root.addEventListener('keydown', e => { if (e.key === 'Escape') set(false) })
+  if (mode === 'after') render(0); else sheet.style.opacity = 0
+  root.__set = set
+  return {
+    step(now, dt) {
+      if (!anim) return
+      stepSpring(s, anim, dt)
+      if (Math.abs(s.x - s.to) < .0005 && Math.abs(s.v) < .01) { s.x = s.to; s.v = 0; anim = null }
+      render(s.x)
+    },
+    probe() {
+      const pr = page.getBoundingClientRect(), sr = sheet.getBoundingClientRect(), o = root.getBoundingClientRect()
+      return { scale: +(pr.width / o.width).toFixed(4), sheetY: +(sr.top - o.top).toFixed(2), op: +getComputedStyle(sheet).opacity, scrim: +getComputedStyle(scrim).opacity, p: +s.x.toFixed(4) }
+    },
+  }
+}
+
+// ---- one frame loop: step everything, then log what the DOM shows ----------------------------
+const inst = {}
+for (const [id, fn, mode] of [['c-before', carousel, 'before'], ['c-after', carousel, 'after'], ['o-before', overlay, 'before'], ['o-after', overlay, 'after']]) {
+  const el = document.getElementById(id); if (el) inst[id] = fn(el, mode)
+}
+let last = performance.now()
+requestAnimationFrame(function frame(now) {
+  const dt = Math.min(64, Math.max(0, now - last)) / SLOW; last = now   // clamp: a backgrounded tab must not teleport
+  clock.now += dt
+  for (const id in inst) if (dt > 0) inst[id].step(clock.now, dt)
+  for (const id in inst) log.push({ t: now, id, ...inst[id].probe() })
+  if (log.length > 60000) log.splice(0, 20000)
+  requestAnimationFrame(frame)
+})
+</script>
+</body></html>
