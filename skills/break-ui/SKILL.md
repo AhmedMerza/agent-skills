@@ -87,6 +87,7 @@ Look for each signature below:
 | Numbers jitter as they update | Proportional figures | `font-variant-numeric: tabular-nums` |
 | Raw `&amp;`, `<b>` or HTML from a vendor description | Wrong escaping layer | Escape once; `v-html` only on sanitized content |
 | 1,000 rows stutter | Every row rendered | Paginate or `v-virtual-scroll`; say which |
+| Drag-selecting or double-clicking text in a clickable row opens the drawer/detail instead of selecting | Row `@click` fires on every mouseup | Ignore the click when `window.getSelection().toString()` is non-empty or it is a double-click; keep Enter and single click opening; the opened panel's text stays selectable. Test: drag-select a cell, double-click a word, right-click → copy |
 
 #### Failure signatures — Flutter
 

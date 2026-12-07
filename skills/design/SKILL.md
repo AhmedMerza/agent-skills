@@ -220,7 +220,13 @@ Then stop and wait for the pick. Leave the worktrees in place until Apply or unt
    it if missing): app, repo path, `DESIGN.md` path, direction name, date. App names and paths
    go there and nowhere tracked.
 5. **Re-capture** the same shots on the delivery branch and compare against the chosen
-   direction's renders; they must match. Then the normal chain: `ui-audit` contrast pass,
+   direction's renders; they must match. **Then the surface inventory**: list every surface
+   the user can reach, not only the screens the directions showed. That means the shell (sidebar,
+   top bar, logo, nav items), every drawer and side panel (cart, checkout, filters, detail),
+   dialogs and sheets, skeletons and empty states, login, and each list and detail page. Screenshot
+   each one and mark it new look / old look. A restyle is not done while any row says old look,
+   or the list goes in the reply as remaining work. A restyled home with an unchanged cart drawer
+   reads to the user as "you didn't change it". Then the normal chain: `ui-audit` contrast pass,
    `break-ui` on data-heavy components, before/after screenshots in the MR.
 6. **Look picker option.** Instead of one look, Apply may ship several directions as
    user-selectable themes ("Look" in Settings, default = current). Mechanism: a theme registry

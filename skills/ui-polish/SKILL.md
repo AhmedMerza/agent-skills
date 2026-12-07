@@ -64,13 +64,16 @@ Then:
    that region goes. Decide each column from how the device is held and used, never by stretching
    the phone layout. A counter tablet has the cart beside the grid and categories in a side rail
    within thumb reach, not a chip row on top. A desktop gives a chat or detail pane real width
-   instead of a small box. An ultra-wide screen gets a max-width or an extra pane, never empty
+   instead of a small box. An ultra-wide screen gets an extra pane (filters, detail, context)
+   first; a centred max-width only when the screen has no secondary content, never wide empty
    gutters. A phone is one column with the primary action in the bottom half. Then set a
    **scroll budget** for each column: the main content starts within the first screenful, and
    header, filters and search take ≤ 30% of it. On a tablet or desktop the working view (the grid
    plus the cart, or the list plus the detail) fits without page scroll. Only the long list
    scrolls, inside its own region, with a visible sign that there is more (never a half-cut item
-   with no cue). A phone home screen does not scroll on a small phone (360×740). Put the table in
+   with no cue). That inner scroll is for app-shell panes only (POS, list + detail, chat). A table
+   or list on an ordinary scrolling page grows with the page, with a sticky header and no fixed
+   `max-height`. A capped table inside a scrolling page gives two scrollbars fighting each other. A phone home screen does not scroll on a small phone (360×740). Put the table in
    your reply so the user can veto it. Leaving a region where it was "because the phone layout had
    it there" is the miss this rule exists to stop.
 2. **Use the kit and tokens.** Find the shared component folder and theme tokens; every row,
@@ -180,7 +183,12 @@ Then:
    that belongs behind a tap? (5) does it look like the app's existing kit? (6) at this width, is
    each region where the step-1 layout table put it? Would a person using this device want it
    elsewhere (side rail rather than top row, pane rather than box)? Does the page scroll beyond the
-   scroll budget? Is any image or logo larger than the job needs? Any "no" is a defect. Compare against the sibling
+   scroll budget? Is any image or logo larger than the job needs? (7) can a destructive or
+   session-ending control (logout, disconnect, delete, clear cart) be hit by accident? It sits
+   away from routine taps (a menu or settings, not the home screen) or asks to confirm. (8) does
+   every image someone must read (screenshot, receipt, proof, document) open large and zoom to
+   full size at the clicked point, with pan and "open original"? Check this with a real-size
+   (~1080×2400) image. Any "no" is a defect. Compare against the sibling
    screen and the house-style proportions, and fix overlap, misalignment, cramped or half-empty
    areas, touch targets under 44 CSS px (web) or 48 dp (Flutter), and fallback icons where a photo belongs. For every
    changed region, measure its boundary against its immediate visual neighbours at each required
@@ -219,6 +227,7 @@ examples show Vue 3 / Vuetify and Flutter side by side, so read the pair that ma
 - [Spatial Design](reference/spatial-design.md) — spacing systems, grids, hierarchy, depth
 - [Interaction Design](reference/interaction-design.md) — 8 states, focus rings, forms, overlays, keyboard nav
 - [Responsive Design](reference/responsive-design.md) — mobile-first, breakpoints, input detection, safe areas
+- [Bottom navigation](reference/bottom-navigation.md) — **read before any phone app shell**: floating pill by default (not the fixed bar), rail at tablet width, which of 8 styles fits the app's world
 - [UX Writing](reference/ux-writing.md) — button labels, error messages, empty states, terminology
 - [Anti-Patterns](reference/anti-patterns.md) — AI slop detection, generic patterns to avoid, missing elements checklist
 - [Android native notifications](reference/android-notifications.md) — system-owned surfaces, compact hierarchy, `RemoteViews`, adaptive light/dark styling, journey rails, preview parity and OEM-device verification
