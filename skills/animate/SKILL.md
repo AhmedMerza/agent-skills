@@ -121,6 +121,8 @@ GSAP is not required for this class either. Flutter: `CustomPainter` + one `Anim
 ### 2. Inspect the target
 Read the actual component/page. Identify: what triggers (click/hover/mount/state-change/route), what the element *is*, where it goes, what could be a secondary reactor (a badge, count, icon, sibling), and how often a user sees it (drives intensity). Find the real selectors/refs/widget — don't animate in the abstract. **While you're in the file, take stock of the motion already there** — existing `<Transition>`s, keyframes, `v-motion`/`flutter_animate` calls, hover/press states. You're adding to a system, not a blank canvas.
 
+**Copying a reference's motion** ("make it move like theirs"): measure it, never eyeball it. Use `/app-teardown` §3b. For DOM motion that is `motion-pass.sh`. For a canvas, WebGL or 3D reference it is the `canvas/` kit, which reads the shader constants and animated uniforms exactly. Then verify the copy the same way (§5b) before calling it done.
+
 ### 3. The restraint gate — should this move *at all*?
 **The gate is for extras, not the baseline.** The house motion system is never gated off on a surface you built — it is the finish, like spacing. This gate decides whether a target earns motion *beyond* it (a combo, a loop, a scroll or pointer effect), and it still keeps high-frequency controls to tiny hover/press.
 
