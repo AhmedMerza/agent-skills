@@ -14,9 +14,10 @@ from the app's world and its users. The motion for each style lives in
   on every scroller, so the last row and its action are never hidden (see `break-ui`: a
   sticky/fixed element covering content).
 - Targets ≥ 48 dp / 44 pt per item, even when the pill looks slim.
-- **Labels**: the active item always shows its label. Inactive items may go icon-only only when
-  every icon is unambiguous (home, search, profile). Anything domain-specific (Shipments,
-  Ledger, Reservations) keeps a visible label or uses the expanding-label style.
+- **Labels on every item, always.** A bar where only the active tab names itself leaves the
+  user guessing what the other icons open; the user rejected that (the expanding label) for
+  exactly this reason. Icon-only is allowed only for ≤ 3 universal icons (home, search,
+  profile) in a consumer app, never in a work tool.
 - Hide on scroll-down and show on scroll-up only for content feeds. Never hide it in a task flow
   (checkout, a form, a till).
 - The keyboard hides the pill. It must not ride above the keyboard.
@@ -34,7 +35,8 @@ the design step, and never ship a themed bar the user did not choose.
 
 | Style | What it does | Fits | Avoid when |
 |---|---|---|---|
-| **Expanding label** | Active item grows into a tinted pill with icon + label; the others stay icons | the safe default for business, finance, commerce, ops, anything with domain-specific tabs | 5 tabs on a 360 px phone with long Arabic labels (measure it) |
+| **Travelling indicator** | Every item shows icon + label; a tinted pill glides to the active one | the default for business, finance, commerce, ops, anything with domain-specific tabs | never wrong; just plain |
+| **Expanding label** | Active item grows into a tinted pill with icon + label; the others stay icons only | rarely: 3 universal icons in a consumer app | the inactive tabs need names (almost always); rejected as a default |
 | **Floating notch** | Active icon lifts out of the bar into a circle; the bar carves a notch under it | food, delivery, commerce, where one destination is the hero | the hero changes every tap and the notch never rests |
 | **Gooey split** | Active dot stretches like gum toward the new tab and snaps | playful consumer: desserts, kids, social | finance, health, ops (reads as unserious) |
 | **Sticker** | Active item is a tilted sticker that peels off and presses down on the new tab | journals, notes, creative, personal photo apps | dense business apps |
@@ -50,7 +52,7 @@ the design step, and never ship a themed bar the user did not choose.
   be interrupted: a second tap mid-flight retargets.
 - **The style must work in RTL** (the train drives the other way, the gum stretches to the
   start side) and with reduce-motion (a plain cross-fade of the active state).
-- Work tools used all shift (POS, driver, warehouse) get the expanding label or a plain pill
-  with a travelling indicator. The playful styles are for consumer apps.
+- Work tools used all shift (POS, driver, warehouse) get the travelling indicator with every
+  label visible, plus a raised centre action when one action is the hero. The playful styles are for consumer apps.
 - One signature per app. The bar, the hero and the loading state should come from the same
   world, not from three unrelated gimmicks.
