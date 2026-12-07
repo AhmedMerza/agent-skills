@@ -37,6 +37,9 @@ device you could not build (data missing) in the API contract table, not as a "l
 | a deadline, ETA, expiry, run-out | a timestamp | **words for time** ("late by 2 days", "runs out tonight"), tinted by urgency |
 | a trend or history | a column of numbers | **sparkline** (real series) + delta vs last period |
 | a share of a whole (by category, stage, channel) | a totals table | **segmented bar** or ribbon with legend |
+| shares where each part has its own count and amount (revenue by plan, orders by channel) | a plan / accounts / amount table | **labelled share bars**: one row per part, name at the start, "42 accounts · $51.4K · 61%" at the end, a thin bar under it, biggest first |
+| movements that add up to a net (new / expansion / contraction / churn, stock in and out, cash in and out) | a table with a +/− column | **waterfall bars**: one bar per movement, height by size, a signed value label coloured by direction ("+$9.2K" green, "−$2.2K" red), then a muted **net** bar labelled "vs last period"; each bar starts where the previous one ended, and the net bar's top equals the last running total (check it with the numbers) |
+| 2–4 short facts about one thing (distance, time, traffic; items, weight, total) | one run-on line "Label: value · Label: value" | **stat columns**: small label above, large value below, thin dividers between; colour only a value that carries a state ("Light" in green) |
 | a count of related things (items, people, attachments) | `4 items` | "Oak chair **+3**", avatar stack, thumbnails |
 | a person or customer | a name column | **avatar mark** + name |
 | a remainder, headroom or not-yet part (rest of a pay period, capacity left, forecast) | a second number or plain track | **hatched segment** after the solid done part; hatch means "not yet / remaining" everywhere in the app |
@@ -46,8 +49,29 @@ device you could not build (data missing) in the API contract table, not as a "l
 | a category or type | a word | **colour-dot chip** or icon tile |
 | a yes/no | "Yes"/"No" | icon or toggle, coloured only when it matters |
 | a location or route | an address string | mini map or route line (only if location is the question) |
+| a from → to pair (pickup and drop-off, origin and destination) | two "Label: value" lines side by side | **vertical route**: a start marker and an end marker joined by a line, small label above each value, Edit as one action for the pair |
+| a choice among a few options that differ in price or trade-off (ride type, plan, delivery speed) | a radio-button table | **selectable cards**: icon tile, name, one secondary line merging the other columns ("4 min away · 1–4 passengers"), price at the end; the whole card is the hit target, the chosen one gets an outline and tint, and the primary button names the choice and price and updates with it ("Book Standard · $12.40") |
 | long free text (notes, descriptions) | the full paragraph | a one-line summary + expand |
 | the thing to do next | a generic "Save" | **value-carrying action** ("Record balance $4,611") |
+
+### Key figures — the format follows the question
+
+A row of identical cards (big number, tiny grey "▲2.4%") makes every metric look like the same
+kind of fact, so the reader has to work out what each one is telling them. Decide the question each
+card answers, give it that question's format, and print the question as a small muted line at the
+foot of the card ("Are we on track?"), so a reader scans the questions to find their card.
+
+| The card answers | Show |
+| --- | --- |
+| How many right now? | the value alone with its freshness ("as of today, 09:00"); no delta unless a comparison matters |
+| Is it getting better? | the delta with arrow and sign, the period named ("↑ 12% vs last week"), coloured by whether this direction is good for *this* metric (more tickets is bad) — never a bare "▲2.4%" |
+| What is the trend? | a sparkline of the real series, last point marked (draw the dot outside a `preserveAspectRatio="none"` SVG, or it squashes to an oval) |
+| Will we hit the goal? | a progress bar with "76% of $50K · 12 days left"; amber or red when the pace misses |
+| Are we meeting the standard (SLA, limit)? | a bar against a threshold tick, a status chip ("Below SLA"), and the standard in words under it ("SLA requires 99.9%") |
+| What is the mix? | a segmented bar with a legend in % ("Open 40% · Pending 25% · Done 35%") |
+
+Mixed formats share one grid of equal-height cards; the label, the number's size and its position
+stay identical in every card, so the row still reads as one set.
 
 ### Every number is a door
 
@@ -189,11 +213,43 @@ stay table-only, because they are scanned row by row.
 - Above the list, the hero key figure may be a **people cluster**: overlapping photo/initials bubbles
   sized by activity with a "+2.1k" overflow bubble, instead of a chart.
 
+## Bulk selection and bulk edit (any table where people change many rows at once)
+
+**Checkboxes set the scope.**
+- Row checkboxes plus a header checkbox (indeterminate when some are selected). Selecting replaces
+  the table header with a selection bar: "3 bookings selected", Clear selection, then the actions,
+  each carrying the count ("Delete 3", "Edit 3"). Count, actions and row tint update on every click.
+- Only a checkbox (or shift-click for a range) changes the selection. Expanding a row, opening its
+  drawer or clicking a link in it never toggles it: stop the event at the control, and test it.
+- Selection survives sorting and paging; say when it covers rows off screen ("3 selected · 1 on
+  another page").
+
+**Edit in a side panel, with the table still in view.**
+- "Edit 3" opens a side panel (a bottom sheet on a phone); the table and its highlighted rows stay
+  visible beside it. One collapsible section per selected record, headed by its identity and summary
+  ("TK-48213 · SEA → AUS"). For "same value for all", offer it per field, not as a separate mode.
+
+**Every change is marked and counted.**
+- A changed field gets an "Edited" tag beside its label and a way to revert it. Each section header
+  says "2 changes" or "No changes"; the panel header totals them ("3 changes in 2 bookings").
+
+**Errors say where, and how to fix.**
+- Validate on leaving a field, against that record's own rules. The message sits under the field and
+  states the fix ("Economy allows up to 3", "Seat 9A is taken. Pick another seat"). The section
+  header shows "1 error" and opens itself; the panel header shows "2 errors to fix" and jumps to the
+  first when clicked.
+- The save button names what it saves, counting only changed records ("Save 2 bookings"). With
+  errors left it jumps to the first one instead of saving; with no changes it reads "No changes" and
+  is disabled. Closing with unsaved changes asks once.
+- Bulk delete is a batch operation, so per [interaction-design.md](interaction-design.md) it confirms
+  first, naming the count and any rows not on screen ("Delete 3 bookings? 1 is hidden by your
+  filter"), then offers Undo ("3 bookings deleted · Undo").
+
 ## Working lists on a phone (ops, dispatch, support)
 - **Density:** at least 5–7 rows per phone screen. Header + filters + search take ≤ 30% of the
   first screen; collapse the stage rail into a segmented control or the app bar on scroll.
 - **Per-row actions** are a trailing icon, swipe, or long-press — not a full-width button on every
-  card. Multi-select for bulk (dispatch 5 at once).
+  card. Multi-select for bulk (dispatch 5 at once), per [Bulk selection and bulk edit](#bulk-selection-and-bulk-edit-any-table-where-people-change-many-rows-at-once).
 - **No redundant labels:** don't repeat the active tab or filter in every row ("Unassigned" pill
   inside the Unassigned tab), and don't badge a count the screen already shows.
 - **Truncation priority:** the name/identity keeps its width; times and meta shrink, move to the
@@ -232,6 +288,9 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] The page's one question is written down, and the first screenful answers it.
 - [ ] Every status, progress, quantity-vs-target and money-owed fact uses a device, not text.
 - [ ] Every number has a comparison (target, previous period, par, total).
+- [ ] Each key figure's format follows its question (now / better? / trend / goal / standard / mix), and the question is printed on the card.
+- [ ] Movements show as waterfall bars, shares with counts as labelled share bars, short facts as stat columns, a few priced options as selectable cards.
+- [ ] Bulk tables: selection bar with count, counted actions, expanding never selects, side-panel edit with per-field "Edited", change and error counts, and a save button that counts what it saves.
 - [ ] Every count/KPI opens its members, and the members list's total equals the headline.
 - [ ] Overview and ops pages show a compact "needs attention" panel beside the main chart, in the first screenful: consequence in words, inline fix, handled state.
 - [ ] The primary action names its effect and its number.

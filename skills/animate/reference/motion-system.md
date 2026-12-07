@@ -50,6 +50,12 @@ latency, two runs each, against a "16 px rise, 500 ms ease-out-expo, opacity on 
   the fill reaches it; route line 600 ms (450 ms compact) with the vehicle riding the line's tip,
   mirrored in RTL; the cash tile scales from .96 and its figure never counts. Started at mount, 69 %
   of the draw had played before the card reached 90 % opacity; with the delay it was 1–3 %.
+- **A row of key-figure cards staggers, and each card's own visual draws after its card** (start
+  values, not yet measured: cards 60–80 ms apart, the visual 120 ms after its card): a sparkline
+  strokes along its path, progress and threshold bars fill from the inline start, a segmented bar
+  grows segment by segment, waterfall bars rise in order and the net bar last, and the delta chip
+  fades in after the visual. When a filter or period changes, only the visuals redraw; the card
+  shells stay put. Reduced motion: final state at once.
 - **A header that is on screen in both views does not re-enter on drill-in.** Fading it from 0 left
   one blank frame on every open.
 - **Admin screens start content at +0, not +320.** The branded-header +320 exception cost
