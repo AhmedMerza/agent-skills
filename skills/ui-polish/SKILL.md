@@ -58,6 +58,21 @@ Then:
    only where your data can't fill a slot, and say which. In step 8, put your first screenful beside
    the reference's at the same widths and check the skeleton slot by slot. Colours still come from
    the user's palette, not the reference.
+   **Then write a layout table before any markup**: one row per region (navigation, filters or
+   categories, the main list or grid, the detail or cart, the primary action), one column per width
+   class: phone portrait, tablet (portrait and landscape), desktop, ultra-wide. Each cell says where
+   that region goes. Decide each column from how the device is held and used, never by stretching
+   the phone layout. A counter tablet has the cart beside the grid and categories in a side rail
+   within thumb reach, not a chip row on top. A desktop gives a chat or detail pane real width
+   instead of a small box. An ultra-wide screen gets a max-width or an extra pane, never empty
+   gutters. A phone is one column with the primary action in the bottom half. Then set a
+   **scroll budget** for each column: the main content starts within the first screenful, and
+   header, filters and search take ≤ 30% of it. On a tablet or desktop the working view (the grid
+   plus the cart, or the list plus the detail) fits without page scroll. Only the long list
+   scrolls, inside its own region, with a visible sign that there is more (never a half-cut item
+   with no cue). A phone home screen does not scroll on a small phone (360×740). Put the table in
+   your reply so the user can veto it. Leaving a region where it was "because the phone layout had
+   it there" is the miss this rule exists to stop.
 2. **Use the kit and tokens.** Find the shared component folder and theme tokens; every row,
    badge, card, spacing and colour comes from there. A hand-rolled widget needs a reason the kit
    can't meet. The app's `DESIGN.md`, if the user chose it, outranks the house style. **No kit or
@@ -162,7 +177,10 @@ Then:
    anything cover or push the primary task? (2) does it read at arm's length (type size, contrast
    measured on its own background)? (3) does each colour mean what it says (red only for
    problems)? (4) does it need more than a glance — is detail in an alert or on the main screen
-   that belongs behind a tap? (5) does it look like the app's existing kit? Any "no" is a defect. Compare against the sibling
+   that belongs behind a tap? (5) does it look like the app's existing kit? (6) at this width, is
+   each region where the step-1 layout table put it? Would a person using this device want it
+   elsewhere (side rail rather than top row, pane rather than box)? Does the page scroll beyond the
+   scroll budget? Is any image or logo larger than the job needs? Any "no" is a defect. Compare against the sibling
    screen and the house-style proportions, and fix overlap, misalignment, cramped or half-empty
    areas, touch targets under 44 CSS px (web) or 48 dp (Flutter), and fallback icons where a photo belongs. For every
    changed region, measure its boundary against its immediate visual neighbours at each required
@@ -280,6 +298,7 @@ Pick the rows that fit what you actually found — don't pad the table to look t
 - [ ] Layout survives OS text scaling — on mobile this is far more aggressive than browser zoom,
       and hardcoded heights are where it breaks.
 - [ ] Directional padding is direction-safe if the app ships an RTL locale.
+- [ ] A layout table (region × phone / tablet / desktop / ultra-wide) and a scroll budget were written before markup and shown to the user; tablet and desktop are their own layouts, not a stretched phone.
 - [ ] Every changed region was measured against its immediate visual neighbours at phone, tablet, desktop, and RTL widths; no distinct controls or surfaces touch at 0px unless the design intentionally joins them.
 - [ ] Reference-led work has paired, same-state evidence for every criticized element; both the computed values and the visible crop agree.
 - [ ] The field → device table exists (step 5) and every non-identifier field maps to a device or has a stated reason. A screen where every value is `Text` / "label: value" is **unfinished**, whatever else passes.
