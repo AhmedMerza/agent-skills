@@ -24,7 +24,15 @@ from the app's world and its users. The motion for each style lives in
 - **The pill lives on phones only.** At tablet width and up, the same destinations move to a
   `NavigationRail` / side rail (per the layout table in `SKILL.md` step 1). A pill stretched
   across an 11" screen is the stretched-phone layout.
-- A badge (count, dot) sits on the icon, from server data, and never moves the layout.
+- **Nothing shows below or around the floating pill.** Content that scrolls under it reappears
+  in the gap beneath it (a half-hidden card button under the nav reads as broken). Put a scrim
+  behind the pill: page background colour, opaque from the screen bottom to the pill's centre,
+  fading out ~24 dp above its top (above a raised centre button too); it never takes taps.
+- A badge (count, dot) sits on the icon's top-end corner, from server data, and never moves the
+  layout. It is a **fixed size** (16 dp high, 10–11 sp bold, 2 dp ring in the bar colour, capped
+  at `99+`) and does **not** scale with OS text size: a `99+` that grows to cover the icon and
+  crowd the next slot is a defect. Labels may scale only up to a cap (~1.3×) so every name stays
+  whole; never ellipsize a tab label.
 - No bottom bar at all for single-task tools (a till, a scanner, a kiosk) or with ≥ 6
   destinations. Use a rail, or a "More" sheet for the tail.
 
