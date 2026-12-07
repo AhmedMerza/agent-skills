@@ -63,7 +63,7 @@ foot of the card ("Are we on track?"), so a reader scans the questions to find t
 
 | The card answers | Show |
 | --- | --- |
-| How many right now? | the value alone with its freshness ("as of today, 09:00"); no delta unless a comparison matters |
+| How many right now? | the value large with its freshness ("as of today, 09:00"); its comparison stays quiet (a total, a capacity or last period in small text), not a delta chip |
 | Is it getting better? | the delta with arrow and sign, the period named ("↑ 12% vs last week"), coloured by whether this direction is good for *this* metric (more tickets is bad) — never a bare "▲2.4%" |
 | What is the trend? | a sparkline of the real series, last point marked (draw the dot outside a `preserveAspectRatio="none"` SVG, or it squashes to an oval) |
 | Will we hit the goal? | a progress bar with "76% of $50K · 12 days left"; amber or red when the pace misses |
@@ -167,7 +167,7 @@ Question: *is anything off today, compared with usual?*
   contact — a value-carrying action), and after the fix shows the handled state with Undo instead
   of vanishing. No exceptions → one calm line ("Nothing needs you · checked 2 min ago"), not an
   empty band.
-- Key figures with delta vs the previous period and a 7–30 point series; each opens its members.
+- Key figures, each in the format its question needs ([Key figures — the format follows the question](#key-figures--the-format-follows-the-question)): a delta vs the previous period, a 7–30 point series, progress to a goal or a threshold; each opens its members.
   One of them may be the hero (inverted or larger) when it is the page's answer. One headline total
   per measure on the first screen: if the chart's figure and a key figure are different measures
   (paid vs sales after refunds), they differ in label *and* size, or the chart shows the key figure's
