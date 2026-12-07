@@ -1184,6 +1184,66 @@ input { z-index: 2; }   /* the native thumb sits on the drawn fill and comet */
 
 ---
 
+## slide-to-confirm *(a deliberate commit: pay, send, go live)*
+
+Hold-to-confirm's sibling for actions that are deliberate rather than destructive. The puck follows the finger **1:1** (it is the value under the finger, SKILL principle 10). Past the end it rubber-bands. Releasing short of 85% **snaps back fast**, and releasing past it commits and hands off to `success-morph`. Drag mechanics (pointer capture, one pointer, friction at the bounds) are `dragInertia`'s; this adds the commit rule and the non-drag path.
+
+```ts
+// useSlideToConfirm.ts: call from onMounted with the root element
+export function slideToConfirm(root: HTMLElement, onConfirm: () => void, { threshold = 0.85 } = {}) {
+  const puck = root.querySelector<HTMLElement>('.puck')!, trail = root.querySelector<HTMLElement>('.trail')!
+  const max = root.clientWidth - puck.offsetWidth - 8, dir = getComputedStyle(root).direction === 'rtl' ? -1 : 1
+  let id: number | null = null, x0 = 0, x = 0, moved = false, armed = false, done = false
+  const set = (v: number) => { x = v; puck.style.transform = `translateX(${v * dir}px)`; trail.style.width = `${v + 56}px` }
+  const confirm = () => { done = true; set(max); root.classList.add('done'); onConfirm() }
+  puck.addEventListener('pointerdown', e => {
+    if (done || id !== null) return; id = e.pointerId; x0 = e.clientX; moved = false
+    puck.setPointerCapture(id); root.classList.remove('back')
+  })
+  puck.addEventListener('pointermove', e => {
+    if (e.pointerId !== id) return
+    const raw = (e.clientX - x0) * dir; if (Math.abs(raw) > 4) moved = true
+    const past = raw - max
+    set(Math.max(0, past > 0 ? max + past * 0.35 : raw))           // 1:1, rubber-band past the end
+  })
+  const up = (e: PointerEvent) => {
+    if (e.pointerId !== id) return; id = null
+    if (!moved) return                                              // a tap: the click handler owns it
+    if (x >= max * threshold) confirm()
+    else { root.classList.add('back'); set(0) }                     // snap back: you changed your mind
+  }
+  puck.addEventListener('pointerup', up); puck.addEventListener('pointercancel', up)
+  puck.addEventListener('click', () => {                            // keyboard + single-tap path: two presses
+    if (moved) { moved = false; return }                            // the click that ends a drag
+    if (done) return
+    if (armed) return confirm()
+    armed = true; root.dataset.armed = ''                           // label: "Press again to pay"
+    setTimeout(() => { if (!done) { armed = false; delete root.dataset.armed } }, 3000)
+  })
+}
+```
+
+```css
+.slide { position: relative; width: 280px; height: 56px; border-radius: 28px; overflow: hidden; touch-action: none; user-select: none; }
+.slide .trail { position: absolute; inset-block: 0; inset-inline-start: 0; width: 56px; border-radius: 28px; background: rgb(var(--v-theme-success)); }
+.slide .puck  { position: absolute; top: 4px; inset-inline-start: 4px; width: 48px; height: 48px; border-radius: 50%; }
+.slide.back .puck, .slide.back .trail { transition: transform 200ms var(--ease-out), width 200ms var(--ease-out); } /* the SNAP-BACK only */
+@media (prefers-reduced-motion: reduce) { .slide.back .puck, .slide.back .trail { transition: none; } }
+```
+
+- **Distance commits, velocity does not.** This deliberately breaks `dragInertia`'s flick rule: a payment must never go through on an accidental throw.
+- **The puck is a `<button>`**, so Enter/Space and a plain tap reach the same two-press path (WCAG 2.5.7: dragging needs a single-pointer alternative). The label reads "Press again to pay" while armed, and disarms after 3 s.
+- **RTL:** distance is measured from the inline-start edge and the transform sign flips; the trail uses `inset-inline-start`, so it needs no mirroring.
+- **Never transition the puck during the drag**, only on `.back`. A transition while following the finger makes it lag behind (principle 10).
+- Pairs with liquid merge (`techniques.md` §6) when the pill should swallow the puck on commit.
+- Measured 2026-12-07, headless Chromium, on exactly this code:
+  - releasing at 50% returned to 0 within about 80 ms;
+  - dragging 400 px against a 224 px track resisted to 286 px;
+  - tap-tap, Enter-Enter, and Enter after an abandoned drag all confirmed;
+  - in RTL, dragging toward the inline end confirmed and the wrong direction did nothing.
+
+---
+
 ## `livePulse` *(a loop that means "live right now")*
 
 Ambient class — read the four ambient rules in `decision-map.md` first. The loop is bound to the state with `v-if`, so it stops the moment the state does.

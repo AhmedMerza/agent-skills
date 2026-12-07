@@ -16,6 +16,7 @@
 #   motion-pass.sh <session> coverage                      declared animations (from scan) never seen moving: possibly MISSED
 # Video: with ffmpeg installed, every `open` and interaction is recorded to $MP_OUT (default ./motion-pass-out), and every
 # flagged defect gets a 4x-slowed clip + frame strip with a red box on the element (defect-clips.py). MP_VIDEO=0 turns it off.
+# MP_VIEWPORT=WxH (e.g. 1440x900) sets the viewport on `open`; record the reference and our copy at the same size.
 # Add --json as the LAST argument for the full object instead of the readable table. LIMIT=n caps table groups (default 25).
 # press = pointer down, hold, UP: the release is a click, so press only things whose click is safe (§2).
 # The first `open` registers motion-probe.js as the session's init script; it stays registered for the session.
@@ -60,6 +61,7 @@ case $1 in
   open)
     [[ $# -ge 2 ]] || usage
     relaunch --init-script "$DIR/motion-probe.js"
+    if [[ -n ${MP_VIEWPORT:-} ]]; then ab set viewport "${MP_VIEWPORT%x*}" "${MP_VIEWPORT#*x}" >/dev/null; fi
     if [[ $VIDEO == 1 ]]; then L=$(slug "$2")-load; mkdir -p "$OUTD"; ab record start "$OUTD/$L.webm" "$2" >/dev/null; show load; sleep 0.3; ab record stop >/dev/null
       echo "video: $OUTD/$L.webm"; clips load "$OUTD/$L.webm" "$L"
     else ab open "$2" >/dev/null; show load; fi; exit ;;

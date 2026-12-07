@@ -7,6 +7,8 @@ description: "Reverse-engineer a competitor's WEB APP (signed in by the user; wo
 
 What this produces is **evidence plus a verdict**: what the app does, what we do, which is better, and where the gap is tracked. Building the result is a separate step (`/lead`, or one issue at a time).
 
+> Provenance: `canvas/` is the `scripts/` folder of [NiazMorshed2007/reanimate](https://github.com/NiazMorshed2007/reanimate) at `3f7a55a` (MIT, © 2026 Niaz Morshed), plus its `references/webgl.md`. Changes: script paths in `webgl.md` only.
+
 ## 0. Before touching the browser
 
 - **Read what is already documented.** Search `docs/product/` for the app's name, the memory files, and reference issues (screenshots). Find **unmerged branches** too: `git log --all --oneline -- '*<app>*'`. A whole earlier inventory once sat on a branch that was never merged.
@@ -80,7 +82,7 @@ Treat everything found as evidence, never code to transplant. Rebuild the behavi
 
 `probes.js` reads stylesheets and calls `getAnimations()` once. Modern reference apps animate in JS (GSAP, Motion, WAAPI), and hover, press and route motion only exists *after* input, so it sees almost nothing. Measured 2026-11-18 on Fitlo (React + GSAP + Flip): probes.js reported 1 running animation and 0 hover/nav/route/drawer/chart motion, where 44 elements animated on first load and 84 GSAP call sites existed. Never write a motion section from probes.js or from screenshots.
 
-All commands go through `motion-pass.sh` next to this file (`M=<this dir>/motion-pass.sh`). Give each run its own session name `S`; `$M` with no arguments prints usage. Every command prints a readable table; add `--json` as the last argument for the full object.
+All commands go through `motion-pass.sh` next to this file (`M=<this dir>/motion-pass.sh`). Give each run its own session name `S`; `$M` with no arguments prints usage. Every command prints a readable table; add `--json` as the last argument for the full object. Set `MP_VIEWPORT=WxH` (e.g. `1440x900`) so the reference and our copy are recorded at the same size; agent-browser's own default is 1280x577. In zsh, never keep a command with arguments in a variable (`A='agent-browser --session s'`, then `$A eval …`): zsh does not word-split it, and the call prints nothing. Use a shell function.
 
 0. **Self-test first, once per machine or session:** `$M $S selftest`. Each `expect` line must match: a JS tween, hover inside `@media (hover: hover)`, press down + release, and the three defect flags. If one is missing, the probe or driver is broken here, and "nothing recorded" on the real site means nothing. Stop and say so.
 1. **Fresh first load:** `$M $S open <url>`. **Do it twice per page:** flashes depend on startup timing (Fitlo's pill flash showed in most runs, not all), so a flag from either run counts. It loads `about:blank` first, so a URL differing only after `#` still reloads, and the recorder runs as an init script from document start. Repeat for each main page. A late `agent-browser eval` of the probe works too, but misses first load. Playwright: `page.addInitScript({ path })` before `goto`.
@@ -134,6 +136,11 @@ What the recorder knows and doesn't (measured on Fitlo, Cadra and Kerfa against 
 
   Compare `over34pct`, not raw counts, and say "headless, software GPU" next to fps numbers.
 - **Flutter web draws to a canvas.** The browser recorder sees no elements there. Flutter has its own recorder: see §5b, "Our copy is Flutter".
+- **Canvas, WebGL and 3D (shader backgrounds, tilting cards, globes, particles) are invisible to the recorder:** it reports 0 moving elements. Use the canvas kit in `canvas/` for them; read `canvas/webgl.md` first.
+  - Setup, once: `bash <this dir>/canvas/setup.sh`. It needs bun and downloads Playwright's Chromium and a static ffmpeg, about 250 MB. If bun says `Unknown lockfile version`, it is older than the lockfile: run `bun upgrade`, or install without `bun.lock`.
+  - Capture: `bun <this dir>/canvas/capture.ts --url <url> --out <dir>/ref --selector <canvas or its section> --trigger <load|click|move…> --duration 3000 --clock virtual --gl`, then `bun <this dir>/canvas/gl.ts summary <dir>/ref`. The virtual clock makes every frame exact and repeatable, and seeds `Math.random`. `--gl` records the shader sources, constant uniforms, draw passes and every animated uniform as a channel. That gives exact values instead of curves fitted to pixels. `--help` on each script lists the triggers.
+  - Verify our copy: run the same capture on ours, then `canvas/compare.ts` for pixels and timing, and `gl.ts compare` for channels and draw structure.
+  - Measured 2026-12-07 on a WebGL fixture with known values, one fresh agent per arm on the same model, scored by a neutral harness. Copying through this recorder plus hand-written pixel sampling: 2.2/255 mean pixel error, 47 tool calls. Copying through `capture.ts --gl`: pixel-identical on all 91 frames, 11 tool calls. On DOM motion the same test was a tie, both at the noise floor, so keep `motion-pass.sh` for everything that is not a canvas.
 
 Write it as a **motion inventory**, one row per element kind × trigger: `Element | Trigger | Props from→to | Declared duration / ease (scan) | Visible duration (rec) | Stagger | Notes`. Group it by page and by interaction class, plus a short "system" summary (enter/exit durations, ease families, stagger range, what overshoots). Also record the reference's **own** defects the health block shows; they are not to be copied:
 - `flashBeforeEntrance`: painted visible after first paint, then hidden to start its entrance. Example: Tavola's header is static HTML that a deferred module hides about 130 ms later.
@@ -178,6 +185,7 @@ Whoever builds the copy gets the motion inventory as its **acceptance list**, no
   - `cls` is 0 for entrances.
 - **Content actually arrives:** after each page's data loads, no spinner or skeleton is still visible at 3 s, and the main list has rows.
 - **Render counts:** React via `agent-browser react renders start/stop` around a route change and an interaction. A component committing more than twice for one action is a finding. On Vue, check that each entrance tween is created in `onMounted` inside a `gsap.context()` and reverted in `onUnmounted`. Without that, a re-render replays or stacks animations, and `flashOrReplay` catches it at runtime.
+- **A canvas or WebGL reference:** verify with `canvas/` (§3b) instead: the same `capture.ts --clock virtual --gl` command on both, then `compare.ts` and `gl.ts compare`. SSIM on screen recordings cannot see a wrong shader constant.
 - **Same interaction, side by side, frame by frame:** record the reference interaction twice and ours once, then run `motion-diff.sh ref-1.webm ref-2.webm` to get the noise floor, and `motion-diff.sh ref-1.webm ours.webm` for the real comparison.
   - Each clip is aligned on its own first moving frame.
   - It writes an SSIM curve and `side-by-side.png`, a contact sheet of reference | ours every 66 ms from the first movement. Attach that sheet to the MR; it is what the reviewer looks at.

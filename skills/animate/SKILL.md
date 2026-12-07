@@ -131,6 +131,8 @@ the GSAP rule is a true per-frame physics loop (rAF writing CSS variables), whic
 ### 2. Inspect the target
 Read the actual component/page. Identify: what triggers (click/hover/mount/state-change/route), what the element *is*, where it goes, what could be a secondary reactor (a badge, count, icon, sibling), and how often a user sees it (drives intensity). Find the real selectors/refs/widget — don't animate in the abstract. **While you're in the file, take stock of the motion already there** — existing `<Transition>`s, keyframes, `v-motion`/`flutter_animate` calls, hover/press states. You're adding to a system, not a blank canvas.
 
+**Copying a reference's motion** ("make it move like theirs"): measure it, never eyeball it. Use `/app-teardown` §3b. For DOM motion that is `motion-pass.sh`. For a canvas, WebGL or 3D reference it is the `canvas/` kit, which reads the shader constants and animated uniforms exactly. Then verify the copy the same way (§5b) before calling it done.
+
 ### 3. The restraint gate — should this move *at all*?
 **The gate is for extras, not the baseline.** The house motion system is never gated off on a surface you built — it is the finish, like spacing. This gate decides whether a target earns motion *beyond* it (a combo, a loop, a scroll or pointer effect), and it still keeps high-frequency controls to tiny hover/press.
 
@@ -226,7 +228,7 @@ Default intensities: spring `{ stiffness: 300, damping: 20 }` (snappy) or Apple-
 ## References
 - [House motion system](reference/motion-system.md) — **the default for every built surface**: three-level cascade, tokens (web + Flutter curves), data, interaction, navigation, overlays, feedback, hard constraints. Read it first.
 - [Motion decision map](reference/decision-map.md) — **the judgment layer**: 7 context facts + 12 laws (8 for discrete changes, 4 for continuous drivers) + change→pattern table that picks *which* motion and *why*. Consult in step 3.5, before proposing.
-- [Motion modifiers](reference/techniques.md) — **orthogonal knobs** that layer onto a combo you've already picked (stagger order, velocity-derived distortion, two-config springs, second-beat decoupling, proximity falloff). Consult *after* the combo is chosen, never instead of choosing one. Zero modifiers is the right answer for most targets.
+- [Motion modifiers](reference/techniques.md) — **orthogonal knobs** that layer onto a combo you've already picked (stagger order, velocity-derived distortion, two-config springs, second-beat decoupling, proximity falloff, liquid merge). Consult *after* the combo is chosen, never instead of choosing one. Zero modifiers is the right answer for most targets.
 - [Bottom-nav motion](reference/nav-bars.md) — recipes for the 8 bar styles (expanding label, notch, gooey, sticker, route, mascot, spotlight, liquid glass), Flutter + web, with fallbacks
 - [Showcase effects](reference/showcase.md) — Marquee, spotlight card, border beam (ported from Magic UI). **Presentational surfaces only**; read when the target is a hero/landing/welcome page, never for working UI.
 - [Vue / Vuetify recipes](reference/web.md) — WAAPI/FLIP, `<Transition>`, springs, the damped follower, every combo as copy-adaptable code.

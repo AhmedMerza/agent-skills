@@ -102,6 +102,42 @@ The characteristic use is inverting a global rest state locally: a grid held at 
 
 ---
 
+## 6. Liquid merge (shapes that melt into each other)
+
+**What:** two shapes that touch fuse with a liquid neck instead of overlapping. A chip pulls out of a pill and the neck stretches, thins and snaps. A puck is swallowed on commit. A badge drips off a button. Mathematically this is the smooth minimum (`smin`) of two distance fields. You rarely need the maths, because a blur-and-threshold filter gives the same result on ordinary elements.
+
+**The rule:** the merge must show **a relationship between two objects**: this came out of that, or this went into that. Two shapes that merely sit near each other should not goo; it reads as melting, not as meaning.
+
+**Craft (web):** an SVG filter on a layer that holds **only the solid shapes**. Text and icons live in a sibling layer above it, or the blur eats them.
+
+```html
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="goo">
+    <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="b" />
+    <feColorMatrix in="b" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 18 -7" result="g" />
+    <feComposite in="SourceGraphic" in2="g" operator="atop" />
+  </filter>
+</svg>
+<div class="control">
+  <div class="shapes" style="filter: url(#goo)"><i class="pill"></i><i class="chip"></i></div>
+  <div class="content">…label and icon, unfiltered…</div>
+</div>
+```
+
+- `stdDeviation` sets how far the neck reaches (about the gap it bridges), and the alpha row `18 -7` sets how sharp the edge is. Raise the 18 to get a crisper edge; move the -7 toward 0 to get a fatter merge.
+- Animate the shapes' `transform` as usual (springs, `success-morph`): the filter does the merging, so the motion code does not change.
+- The filter repaints the layer on every frame. Keep the layer to the control's own bounds, use **one goo layer in view at a time**, and never apply it to a list.
+- Shadows and gradients inside the layer get thresholded too. Put the glass sheen and shadow on the unfiltered `.content` layer, or on a wrapper outside the filtered layer.
+- Measured 2026-12-07, headless Chromium with software rendering: two 40 px circles 6 px apart are bridged with the filter and stay separate without it. Breaking the blur made that check fail. A circle moving under the filter for 180 frames kept a 16.7 ms median frame and a 16.8 ms maximum.
+
+**Craft (Flutter):** the same blur-then-threshold, applied with `ImageFiltered` and a `ColorFiltered` matrix around a `Stack` of the shapes. Flutter's offset column is in 0–255, so `-7` becomes `-7 * 255`. Not yet run on a device in this skill; check it in a golden test and in profile mode before shipping it.
+
+**Layers onto:** the gooey-split bottom-nav indicator (`nav-bars.md` uses this same filter), `success-morph` (the pill swallowing its spinner), `originExpand` (the pill budding from its origin), slide-to-confirm (the track swallowing the puck), steppers and badges that pop out of a control.
+
+**When NOT:** dense or repeated UI, anything that runs while the user is reading or typing, and error states (the tone rule: liquid reads playful). On reduced motion, drop the filter entirely and keep the plain state change.
+
+---
+
 ## Choosing between them
 
 If more than one of these looks applicable, you are probably over-designing the target. Rank by **what the modifier communicates**:
@@ -113,6 +149,7 @@ If more than one of these looks applicable, you are probably over-designing the 
 | Two-config springs | that the object has mass, and is in a particular regime |
 | Second-beat decoupling | that one of these two things is subordinate to the other |
 | Proximity falloff | where the pointer is, and what it would act on |
+| Liquid merge | that one object came out of, or went into, another |
 
 A modifier that communicates something already obvious from the combo underneath is decoration — cut it. **Zero modifiers is the correct answer for most targets**, in the same way "no motion" is a first-class result at the restraint gate.
 
