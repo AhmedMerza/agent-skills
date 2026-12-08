@@ -130,6 +130,18 @@ Severity by the person's outcome: **Blocker** = gave up or couldn't finish the c
 
 When the user wants trackable work, turn blockers into issues (one per blocker: persona evidence, cause, fix, acceptance check) with the project's tracker CLI. Creating issues is an outward action: only when asked.
 
+## Live-session soak: apps with background sync, sessions or auth
+
+Mandatory when the app runs background sync, holds a signed-in session or has auth/PIN/permission gates (a till, a shop app, anything with shifts). Screenshots of one clean pass do not cover it. *Calibrated 2026-12-08 on the Xeroz POS: every unchanged background sync bumped an auth "epoch", so a signed-in cashier got "Sign in first" or a PIN prompt at Add item, Kitchen send and Complete payment, and opening a shift mid-payment wiped the typed amount. Unit tests and walkthroughs all passed because nobody completed a money flow while a sync landed; the owner found it on a real device.*
+
+- **Real server, real sync.** Background sync runs against a real server, never a fake. Look up the sync interval in code and record it.
+- **Every core flow, end to end:** add item, send to kitchen, take payment / Complete payment, refund if in scope, open and close shift.
+- **Twice each, across a sync.** Repeat every flow at least twice, with a wait longer than the sync interval between steps and in the middle of a flow, e.g. sit on the payment screen past one sync before tapping Complete.
+- **One flow crosses a state change mid-way** (e.g. open a shift from inside payment). Confirm nothing typed is lost.
+- **Gate:** any unexpected sign-in, PIN, permission or "session expired" prompt, or lost input, while the user is legitimately signed in is a **P1 blocker**. It is never "test environment noise" without proof from a baseline run.
+- **Report** the sync interval used, how many syncs landed during the flows, and the result.
+- `ship-check` may not return "ship it" on an auth, session, sync or payment diff unless this soak ran, or the MR says why it couldn't (then it stays draft).
+
 ## Restraint
 
 - A persona who sailed through is a result. "Three customers booked in 12 actions with no confusion" is a valid report — don't hunt after they stop finding problems.
