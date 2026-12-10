@@ -83,7 +83,9 @@ Hand-rolled per-component entrances on their own clocks stay banned — everythi
 shared entrance so it reads as one cascade. No parallax or scrub on working UI. Presentational
 pages additionally follow `showcase.md`.
 
-**Which engine.** Use the cheapest one that can express the motion:
+**Which engine.** GSAP 3 + Flip is the shared motion engine for every web page;
+reuse the app's common motion layer. CSS and platform transitions handle the
+small cases below within that system:
 
 | Engine | Use for | Why |
 | --- | --- | --- |
@@ -92,6 +94,11 @@ pages additionally follow `showcase.md`.
 | WAAPI (`el.animate`) | only what GSAP can't target: `::view-transition-*` pseudo-elements (the theme reveal) | native, compositor-backed |
 
 A simple hover or press is still CSS. Everything that travels, staggers or sequences is GSAP.
+
+Read specialized GSAP guidance when the feature needs it: ScrollTrigger for scroll
+coordination, Flip for layout changes, and framework guidance for lifecycle cleanup.
+This selective reference loading keeps the engine consistent across pages. Check
+API details against the documentation for the app's installed GSAP version.
 
 **Data devices on entrance.** On a data screen the entrance tells the story of the numbers, inside
 the same shared entrance and only once per page visit (never on refresh or filter): meters and
