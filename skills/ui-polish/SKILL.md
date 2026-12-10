@@ -309,6 +309,7 @@ Don't write the motion yourself; `animate` owns it.
 - [ ] Touch targets are ≥44px (web/iOS) or ≥48dp (Material), even where the visual affordance is smaller.
 - [ ] Spacing and type sizes come from the scale, not from eyeballed one-off values.
 - [ ] Empty, loading, and error states exist and say something useful.
+- [ ] Each data section loads and fails on its own (own skeleton, visible error + Retry); no page-wide spinner, no caught error left unrendered.
 - [ ] Every meaningful async action gives immediate, local feedback; stays understandable while
       pending; prevents accidental duplicate submissions; then shows the real success or failure.
       A failure keeps the user's input and offers the next useful action, such as retrying.

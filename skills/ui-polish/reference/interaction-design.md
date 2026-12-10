@@ -86,6 +86,11 @@ to explain what is happening.
 *same shape as the devices* it stands for (a pill-sized block, a meter-height bar, a stepper of
 dots), so nothing jumps when data lands; chrome that doesn't depend on data (title, tabs, filters)
 renders real, not as a skeleton.
+**Sections load and fail on their own:** no page-wide spinner waiting on the slowest request. Each
+data section (key figures, table, side panel) has its own fixed-size skeleton, its own visible
+error with Retry, and the rest of the page keeps working. A section component that catches an
+error must surface it — a caught error the page never renders is a silent blank. Data already
+shown stays when the user returns; refresh it in the background.
 **Image placeholders are tinted**, never grey: use a dominant/average colour from the API
 (`image.tint`) or the category tone, so a loading grid already looks like itself.
 **Inline edits are instant**: −/+ steppers and toggles update the row and the header totals at

@@ -100,6 +100,11 @@ A table of plain text is the most overwhelming screen there is. In every table:
   user; the row height tweens between the two (motion owned by `animate`);
 - numbers right-aligned, tabular, with their unit; totals row or key figures above, not below;
 - mobile: rows become stacked cards with the same devices, first N + "Show all".
+- **Show the exception, not the norm:** a value that is the same on most rows ("Active", "0.000",
+  "Paid") leaves the cell blank; only the unusual row gets its chip ("Paused until 23 Nov"). Keep
+  the field as a filter so it stays findable.
+- **A row alert names its fix:** when one step resolves it, the chip *is* that action ("Assign
+  driver", not "Unassigned"), not a status chip plus a second button. No one-step fix → plain chip.
 
 ## Device vocabulary (build these once, in the kit — web and Flutter)
 
@@ -301,5 +306,6 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] Every table has a remembered density toggle; people lists also have a remembered Table | Cards switch with identical fields in both.
 - [ ] Identity marks show the photo when there is one and fall back to tinted initials (also on a failed load); the line under a person's name is the phone, not the email.
 - [ ] One solid primary per screen, in the thumb zone; close and back look different.
+- [ ] Table cells show only the exception (normal = blank); a row alert with a one-step fix is that action, not a chip plus a button.
 - [ ] Zero values are neutral; non-zero counts keep their hue in its readable text tone; red/amber only for exceptions.
 - [ ] No raw server enums, hard-coded English, or developer copy in the Arabic or English UI.
