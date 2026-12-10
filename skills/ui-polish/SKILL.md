@@ -56,7 +56,10 @@ Then:
    where (hero figure, chart, side list, tiles), the relative sizes (title vs body, hero figure vs
    other figures), and what is pushed below the fold. Build to that skeleton with your data; depart
    only where your data can't fill a slot, and say which. In step 8, put your first screenful beside
-   the reference's at the same widths and check the skeleton slot by slot. Colours still come from
+   the reference's at the same widths and check the skeleton slot by slot, measured, not by eye:
+   `node ~/.claude/skills/app-teardown/match-check.mjs <refUrl> <oursUrl> --own-theme --own-content`
+   lists per-width differences in items per row, padding, gaps, heading sizes and positions; fix them
+   until it says no structural differences, or say which slot your data can't fill. Colours still come from
    the user's palette, not the reference.
    **Then write a layout table before any markup**: one row per region (navigation, filters or
    categories, the main list or grid, the detail or cart, the primary action), one column per width
