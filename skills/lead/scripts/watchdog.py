@@ -7,14 +7,17 @@ A lead that forgets to schedule its next wake-up, or fills its context, cannot n
   - quiet for --quiet minutes        -> types a wake-up into it; still quiet the next time -> desktop alert
   - waiting on a permission prompt   -> desktop alert only, never types into a prompt
   - context over --max-tokens / 50%  -> tells it to write its files and restart
-  - <dir>/RESTART exists             -> types /clear, then the resume prompt (only if STATE.md is fresh)
+  - <dir>/RESTART exists             -> waits for the turn to end, types /clear, then the resume prompt (only if STATE.md is fresh)
+  - Agent Worlds itself restarted    -> nudges an idle lead, which gets no mail until it has acted once
   - <dir>/PAUSED exists              -> does nothing
 It talks to the local Agent Worlds server only. --dry-run prints the actions and does nothing.
 """
-import argparse, json, os, subprocess, time, urllib.request
+import argparse, fcntl, json, os, subprocess, time, urllib.request
 from pathlib import Path
 
 TAG = '[Agent Worlds] Watchdog: '  # this prefix keeps the prompt from counting as yours (it must not reset the aw_send cap)
+WATCH = 270                        # seconds one run keeps looking for the end of the turn: mail can wake the lead again within 2 s
+UNSEEN = 120                       # seconds a known lead may stay 'starting' after Agent Worlds restarted
 FRESH = 30 * 60                    # STATE.md must have been written this recently before a /clear
 
 
@@ -26,6 +29,10 @@ def find_lead(sessions, repo):
 def asks_in_dialog(s):
     """Waiting on something other than a plain question: text typed now could answer it."""
     return s['state'] == 'waiting' and (s.get('card') or {}).get('kind') != 'asking'
+
+
+def pane(s):
+    return (s.get('tmux') or {}).get('pane')
 
 
 def at_prompt(s):
@@ -42,6 +49,13 @@ def decide(s, now, mem, quiet_s, max_tokens, restart_at=None, state_at=None):
         mem['gone'] = True
         return ([] if told else [('alert', 'No lead session is running.')]), mem
     mem.pop('gone', None)
+    # After a restart of Agent Worlds the lead's card says 'starting' until its next hook. In a pane where the lead
+    # already ran that means it sits idle; in any other pane it really is starting, perhaps on a trust prompt.
+    unseen = s['state'] == 'starting'
+    if unseen and (mem.get('pane') != pane(s) or now - s['startedAt'] / 1000 < UNSEEN):
+        return [], mem
+    if not unseen:
+        mem['pane'] = pane(s)
     last = max([e['t'] for e in s.get('log') or []] + [s['startedAt']]) / 1000
     quiet = now - last
     if asks_in_dialog(s):
@@ -49,13 +63,18 @@ def decide(s, now, mem, quiet_s, max_tokens, restart_at=None, state_at=None):
             return [], mem
         mem['dialog'] = last
         return [('alert', 'The lead is waiting for you in its terminal (a permission prompt or a dialog).')], mem
-    if restart_at is not None and at_prompt(s):
-        if state_at is not None and -60 <= restart_at - state_at <= FRESH:
-            return [('restart', None)], {}
+    if restart_at is not None and (unseen or at_prompt(s)):
+        if state_at is not None and restart_at - state_at <= FRESH:
+            return [('restart', None)], {'pane': pane(s)}
         if mem.get('stale') == restart_at:
             return [], mem
         mem['stale'] = restart_at
         return [('type', 'RESTART was requested but STATE.md is old. Rewrite STATE.md, then create RESTART again.')], mem
+    if unseen:
+        if mem.get('unseen') == s['startedAt']:
+            return [], mem
+        mem['unseen'] = s['startedAt']
+        return [('type', 'Agent Worlds was restarted. Call aw_inbox and aw_agents, carry on, and schedule your next wake-up.')], mem
     if quiet >= quiet_s:
         due = (s.get('busy') or {}).get('nextAt')
         if due and due / 1000 > now:
@@ -71,7 +90,7 @@ def decide(s, now, mem, quiet_s, max_tokens, restart_at=None, state_at=None):
     used, limit = ctx.get('used') or 0, ctx.get('limit') or 0
     if (used >= max_tokens or (limit and used >= limit / 2)) and now - mem.get('full', 0) >= 3600:
         mem['full'] = now
-        return [('type', f'your context is at {used // 1000}k tokens. Follow "Restart, don\'t grow" in the lead skill now: bring REQUESTS.md, DECISIONS.md and STATE.md up to date, create the RESTART file, and end your turn. You will be cleared and resumed.')], mem
+        return [('type', f'your context is at {used // 1000}k tokens. Follow "Restart, don\'t grow" in the lead skill now: bring REQUESTS.md, DECISIONS.md and STATE.md up to date, create the RESTART file, and end your turn. You will be cleared and resumed. If mail wakes you first, add what changed to STATE.md and end the turn again.')], mem
     return [], mem
 
 
@@ -130,6 +149,11 @@ def main():
     o = a.parse_args()
     if (o.dir / 'PAUSED').exists():
         return
+    lock = open(o.dir / '.watchdog.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return  # the previous run is still waiting for the turn to end
     memfile = o.dir / '.watchdog.json'
     try:
         mem = json.loads(memfile.read_text())
@@ -137,9 +161,14 @@ def main():
         mem = {}
     try:
         server = Server(o.home)
-        s = find_lead(server.sessions(), o.repo)
         mem.pop('down', None)
-        acts, mem = decide(s, time.time(), mem, o.quiet * 60, o.max_tokens, mtime(o.dir / 'RESTART'), mtime(o.dir / 'STATE.md'))
+        end = time.time() + WATCH
+        while True:
+            s = find_lead(server.sessions(), o.repo)
+            acts, mem = decide(s, time.time(), mem, o.quiet * 60, o.max_tokens, mtime(o.dir / 'RESTART'), mtime(o.dir / 'STATE.md'))
+            if acts or o.dry_run or not (o.dir / 'RESTART').exists() or time.time() >= end:
+                break
+            time.sleep(1)
     except OSError as e:
         acts = [] if mem.get('down') else [('alert', f'Agent Worlds does not answer: {e}')]
         mem['down'] = True

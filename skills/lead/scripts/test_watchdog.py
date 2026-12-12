@@ -48,8 +48,21 @@ class T(unittest.TestCase):
     def test_restart_needs_a_fresh_state_file_and_a_finished_turn(self):
         self.assertEqual(run(lead(1), restart_at=NOW, state_at=NOW - 60)[0], ['restart'])
         self.assertEqual(run(lead(1), restart_at=NOW, state_at=NOW - 7200)[0], ['type'])
+        self.assertEqual(run(lead(1), restart_at=NOW - 600, state_at=NOW)[0], ['restart'], 'mail woke it and it added to STATE.md')
         self.assertEqual(run(lead(1), restart_at=NOW)[0], ['type'])
         self.assertEqual(run(lead(1, state='working'), restart_at=NOW, state_at=NOW)[0], [])
+
+    def test_idle_lead_is_nudged_once_after_agent_worlds_restarted(self):
+        known, t = {'pane': '%1'}, lambda sec: (NOW - sec) * 1000
+        s = lambda sec, p='%1': lead(state='starting', log=[], startedAt=t(sec), tmux={'pane': p})
+        self.assertEqual(run(s(60), known)[0], [], 'its own next hook may still name it')
+        acts, mem = run(s(130), known)
+        self.assertEqual(acts, ['type'])
+        self.assertEqual(run(s(130), mem)[0], [])
+        self.assertEqual(run(s(130), known, restart_at=NOW, state_at=NOW)[0], ['restart'])
+        for m in ({}, {'pane': '%2'}):
+            self.assertEqual(run(s(9999), m, restart_at=NOW, state_at=NOW)[0], [], 'a new terminal may be asking to trust the folder')
+        self.assertEqual(run(lead(1, tmux={'pane': '%1'}))[1]['pane'], '%1')
 
     def test_missing_lead_alerts_once(self):
         acts, mem = run(None)
