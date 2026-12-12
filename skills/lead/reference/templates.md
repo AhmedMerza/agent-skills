@@ -102,6 +102,18 @@ REPORT (one aw_send per finished item, exactly this):
 - starting next: <item> | queue empty
 ```
 
+## REQUESTS.md (update in the same turn as the user's message)
+
+```
+# Requests — <goal>
+Status: new · queued · building · in review · merged, not checked · done · needs the user · dropped by the user
+| # | Date | The user's words (verbatim) | What I take it to mean | Asked | Owner | Status | Proof / next step |
+|---|---|---|---|---|---|---|---|
+| 12 | 12-08 | "clear order does nothing" | Clear must empty the cart on every device | 2x | worker 01ab… / MR 41 | merged, not checked | build 14 on the tablet |
+```
+
+Open rows first, the most-asked on top. Move `done` and `dropped` rows to `REQUESTS-archive.md` after the user has seen them in a digest.
+
 ## STATE.md (rewrite in full every time; cap ~150 lines)
 
 ```
@@ -120,12 +132,20 @@ REPORT (one aw_send per finished item, exactly this):
 - <what to do at the next wake-up>
 ```
 
-## DECISIONS.md (append-only)
+## DECISIONS.md (rules in force, cap ~150 lines)
 
 ```
-# Decisions — <goal>
-Rule: the first decision stands unless the user explicitly reopens it. Reopening = a new entry that
-names the one it replaces; never edit an old entry.
+# Decisions in force — <goal>
+Rule: a decision stands unless the user explicitly reopens it. Then replace its line here and move the
+old one to DECISIONS-archive.md with the reason.
+
+## <area, e.g. Payments>
+- <YYYY-MM-DD> <what> (<user | manager>)
+```
+
+## DECISIONS-archive.md (append-only; the full entry for every decision)
+
+```
 
 ## <YYYY-MM-DD> <short title>
 Decision: <what>
@@ -133,7 +153,7 @@ Why: <the reason, in the decider's words where possible>
 Decided by: <user / manager under standing authority> · Replaces: <entry title or —>
 ```
 
-The first entry is always the standing-authority policy, copied from the kickoff brief.
+The first decision in force is always the standing-authority policy, copied from the kickoff brief.
 
 ## Status digest (from the tracker, not from memory)
 
@@ -144,7 +164,9 @@ status) and STATE.md. Omit empty sections; aim for under 20 lines.
 ## <goal> — <date>   milestone <n>/<m>: <x>% of done-criteria met
 **Merged since last:** <MR — one line each>
 **Ready for you to merge:** <MR — mr-guide link> (gates: ship-check ✓ mr-review ✓ fresh ✓)
+**Your requests:** <done with proof · building · merged, not checked · queued — from REQUESTS.md>
 **In flight:** <worker: item, state>
+**Pipelines:** <passed % · median queue · median total>
 **Needs your yes:** <numbered list, each with my recommendation and reason>
 **Risks / stalls:** <worker silent since …, failing pipeline, cap reached on …>
 **Next:** <what lands before the next digest>

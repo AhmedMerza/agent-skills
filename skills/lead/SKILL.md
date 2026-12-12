@@ -78,12 +78,20 @@ Facts only: report failing tests or skipped steps as they are, never as "mostly 
 
 The user gives you a goal and leaves to lead something else. Your job is that they never have to poll you, relay between workers, or re-explain a decision. Workers are persistent per-repo Claude/Codex sessions; you reach them with `aw_agents` (who exists, who is busy), `aw_send`, `aw_inbox`. Templates for every file and message below are in `reference/templates.md` under "World mode".
 
-**Durable state, not context.** Keep three files in the project's coordination folder (outside tracked repo paths, as for the ledger):
-- `STATE.md` — **rewritten, never appended**, capped at ~150 lines: goal, milestone, per-worker queue and current item, open MRs and their gate state, reserved resources, pending yeses. If it is over the cap, you are logging history: delete what is done (issues and MRs hold it).
-- `DECISIONS.md` — **append-only**, one entry per product or design call: date, decision, why, who decided. **The first decision stands unless the user explicitly reopens it.** Before any design pick, and whenever a worker or you are about to contradict the docs, read it; if it already answers, cite it and move on. Never re-ask a settled question.
+**Durable state, not context.** Keep four files in the project's coordination folder: outside tracked repo paths, as for the ledger, and **never under `/tmp`** or a session scratchpad (a reboot wipes it, and the state with it). Worker scratch may live in `/tmp`; these files may not.
+- `REQUESTS.md` — **the user's asks, one row each**: their words verbatim, date, owner, status, proof. See "The request list" below.
+- `STATE.md` — **rewritten, never appended**, capped at ~150 lines: goal, milestone, per-worker queue and current item, open MRs and their gate state, reserved resources, pending yeses. If it is over the cap, you are logging history: delete what is done (issues and MRs hold it). Never `cat >>` to it and never read it with `tail`; a file you only tail is a log.
+- `DECISIONS.md` — **the rules in force, one line each, grouped by area, capped at ~150 lines** so a restart can read all of it: date, decision, who decided. When the user reopens one, replace the line and move the old one, with its why, to `DECISIONS-archive.md` (append-only). Technical calls for a single MR go in that MR, not here.  **The first decision stands unless the user explicitly reopens it.** Before any design pick, and whenever a worker or you are about to contradict the docs, read it; if it already answers, cite it and move on. Never re-ask a settled question.
 - `ROADMAP.md` — milestones with done-criteria (phase 3).
 
-**Restart, don't grow.** At each milestone boundary, or when context passes ~50%, rewrite STATE.md and restart: `/handover-save` only if something is mid-flight that the files and tracker don't capture, then `/clear`, then re-read STATE.md, DECISIONS.md, ROADMAP.md and `aw_agents`. Never compact a manager; a compacted manager forgets decisions.
+**The request list.** The user's asks get lost between a chat message, a worker brief and a compaction, and then the user has to chase them. So:
+- **Write it down before you act on it.** Every ask in a message becomes its own row in the same turn, before any spawn; one message often holds three. Keep their words; add your reading of it beside them when the wording is unclear.
+- **Every open row has a live owner**: a worker, a queue position, or "needs the user". At each tick compare the rows with `aw_agents`: an owner that is gone, or a message sent to a worker that had already finished, means the row is unowned. Reassign it.
+- **Only proof closes a row.** Merged is not done. `done` needs the thing seen working where the user will use it: the real device or the deployed page, with the build and the screenshot or output named. Otherwise it stays `merged, not checked`.
+- **Asked twice = top of the queue.** When the user repeats an ask, raise its count and move it up. Tell them what went wrong with the first attempt, and change the approach instead of sending the same brief again.
+- **Answer "progress?" from this file**: done since last time (with proof), in progress, stuck, waiting on you. Do not rebuild the answer from memory.
+
+**Restart, don't grow.** Restart once a day, at each milestone boundary, and when context passes ~300k tokens or 50%, whichever comes first. Every call re-reads the whole context, and a compacted manager forgets: in one run the lead reopened its decisions file right after only 4 of 38 compactions. To restart: bring REQUESTS.md, DECISIONS.md and STATE.md up to date, create an empty file named `RESTART` in the coordination folder and end the turn; the watchdog types `/clear` and the resume prompt. Without a watchdog, ask the user to `/clear` and give them the prompt. Afterwards read all four files in full, then `aw_agents` and `aw_inbox`. Use `/handover-save` only if something is mid-flight that the files and tracker don't capture.
 
 ### Phases
 
@@ -97,6 +105,8 @@ The user gives you a goal and leaves to lead something else. Your job is that th
 ### Self-driving
 
 - **Wake on mail.** Agent Worlds types a notice into your session when a worker sends you mail and you are free (or when your turn ends). Treat it as your main clock: `aw_inbox`, act, update STATE.md.
+- **End every turn with a wake-up scheduled**, including a turn that only answered a side question. A turn without one ends the run silently until the user comes back; in one 12-day run this cost over 80 hours.
+- **Set up the watchdog at kickoff.** `scripts/watchdog.py` (next to this file) runs from cron, outside Claude: it wakes a silent lead, alerts the user when that fails, and performs restarts. Installing it changes the user's crontab, so show them the line and get a yes. `touch <folder>/PAUSED` when the run is over.
 - **Detect stalls yourself.** Run a self-paced `/loop` (no interval, so it uses ScheduleWakeup and you pick the delay: short while work is in flight, long when everyone is busy). Each tick: `aw_agents` for idle or gone sessions, `aw_inbox`, open MRs with no movement, and whether any worker has an empty queue. Idle with a queue → send the next item. Silent mid-item for a long stretch → ask for a one-line state; still silent → tell the user in the digest and propose replacing it. Use CronCreate only if `/loop` is unavailable; it fires on a fixed clock whether or not anything changed.
 - **Batch the yeses.** Collect everything that needs the user into one pending list in STATE.md, each with your recommendation and one-line reason. Send it once, in the digest. Never block a worker on it: give the worker other queue items meanwhile.
 
@@ -104,12 +114,18 @@ The user gives you a goal and leaves to lead something else. Your job is that th
 
 If the world has `leadSpawn` on, you start and stop workers yourself with `aw_spawn` and `aw_stop`; the user doesn't open sessions for you. If it's off, `aw_spawn` refuses. Put "turn on leadSpawn for <world>" on the pending-yes list, and meanwhile ask the user for the sessions you need.
 
+- **Limit work in progress.** At most 6 open MRs per repo (unless the user sets another number); at the limit, finish before you start. New asks go into REQUESTS.md as queued, and you say so. Too many open MRs means a full CI queue, conflicts in shared files and stale reviews, so everything lands later.
+- **One worker sees an MR through** build, CI, conflicts and review fixes until it is merged; only the independent reviewer is a separate session. If a worker can't last that long, its replacement gets the branch, the open findings and the user's words.
 - **How many.** Start one worker per repo that has ready, unblocked items. Add a second worker in the same repo only when its items touch disjoint files. Stay under the world's `maxSpawned` (default 6), and fewer is better: every worker costs context and usage.
 - **Which agent.** Choose per item rather than by habit: a cheaper or different CLI for mechanical work, the strongest one for money, auth, sync or hard design. Give each worker its own worktree (the default).
 - **Start it with the brief.** The `task` you pass is the kickoff brief: the standing-authority policy, the first item and the report format. Record the worker in STATE.md as soon as it shows up in `aw_agents`.
 - **Hard single items** can go through run steps (`steps`: plan → review plan → build → review code) instead of one long-lived worker.
 - **Stop what's idle.** When a worker's queue is empty and its MRs are merged, `aw_stop` it and note that in STATE.md. An idle worker left open is waste, and it counts against the cap.
-- **After your own `/clear`** your session id changes and you lose the link to workers you started before. Re-adopt them from STATE.md by messaging them, or ask the user to end them.
+- **After your own `/clear`** your session id changes; Agent Worlds moves your workers and unread mail to the new one. Check `aw_agents` against STATE.md, and message any worker that is missing its parent.
+
+### Pipelines
+
+CI health is one worker's standing job, not a side task of whoever is blocked. Put three numbers in the digest: share of finished pipelines that passed, median time in the queue, median time end to end. A failure that isn't the change's own fault gets one retry; the second time it appears, stop retrying and have the cause fixed (`ci-doctor`), then show the numbers before and after. Look at queue time and host load before optimising tests: the limit is often the runner's slot count or workers running full suites locally.
 
 ### Shared resources and chores
 
