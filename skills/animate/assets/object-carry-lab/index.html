@@ -1,0 +1,79 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Object-carry lab</title>
+<!-- One object carried across a screen change. ?s=portal|morph|scrub  &v=<variant>
+     portal: base (container grows from the tapped button) | zoom      morph: base (exit, then enter) | carry
+     scrub:  drag the marker back along the route to replay it; release returns to live -->
+<style>
+*{box-sizing:border-box;margin:0}body{font:500 15px/1.45 system-ui,sans-serif;color:#161a19;background:#f7f6f2;overflow:hidden}
+.scr{position:absolute;inset:0;width:390px;height:844px;background:#f7f6f2;padding:64px 20px 28px;overflow:hidden}
+h1{font-size:28px;line-height:1.1;font-weight:650;letter-spacing:-.02em}p{color:#59605d}
+.card{background:#fff;border-radius:22px;padding:18px;box-shadow:0 0 0 1px #161a1914,0 24px 48px -30px #161a1955}
+.btn{position:absolute;left:20px;right:20px;bottom:32px;height:52px;border:0;border-radius:14px;background:#0b7a73;color:#fff;font:600 16px system-ui}
+.pic{height:300px;border-radius:24px;overflow:hidden;margin:20px 0;background:#dfe9e4}.row{display:flex;justify-content:space-between;padding:10px 0}
+b{font-weight:650}.big{font-size:24px;font-weight:650}
+#B{z-index:2}#obj{position:absolute;z-index:5;left:20px;width:350px;height:150px;border-radius:20px}
+#obj>div{position:absolute;inset:0;padding:18px 20px}
+input[type=range]{width:100%;height:48px;touch-action:pan-y}
+</style><body></body>
+<script>
+const q=new URLSearchParams(location.search),S=q.get('s')||'portal',V=q.get('v')||'base'
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches
+const OUT='cubic-bezier(.16,1,.3,1)',IN='cubic-bezier(.55,.085,.68,.53)',IO='cubic-bezier(.645,.045,.355,1)'
+const map=`<svg viewBox="0 0 390 520" width="390" height="520"><rect width="390" height="520" fill="#dbe7e2"/><g stroke="#fff" stroke-width="10" fill="none"><path d="M-10 90L400 190M-10 300L400 380M90-10L40 530M260-10L230 530"/></g><path d="M66 250L240 300L232 420" stroke="#0b7a73" stroke-width="6" fill="none"/><circle cx="66" cy="250" r="11" fill="#0b7a73"/><circle cx="232" cy="420" r="11" fill="#161a19"/></svg>`
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)]
+let A=[]                                   // every animation of the change, so one call seeks or reverses the lot
+const an=(el,k,o)=>{const a=el.animate(k,{fill:'both',...o});A.push(a);return a}
+const enter=(sel,at)=>all(sel).forEach((e,i)=>an(e,{opacity:[0,1],transform:['translateY(22px)','none']},{duration:850,delay:at+i*40,easing:OUT}))
+if(S==='portal'){
+  document.body.innerHTML=`<div class="scr" id="A"><h1>Ready to go</h1><p>3 stops, first one in 8 min</p><div class="pic"><svg viewBox="0 0 350 300" width="350" height="300"><rect width="350" height="300" fill="#dfe9e4"/><rect y="240" width="350" height="60" fill="#c3d3cc"/><circle cx="90" cy="240" r="34" fill="#161a19"/><circle cx="262" cy="240" r="34" fill="#161a19"/><path d="M60 215Q70 150 150 160L190 160L215 90L245 90L262 215Z" fill="#0b7a73"/><rect x="60" y="100" width="90" height="60" rx="10" fill="#cfae70"/><circle cx="252" cy="130" r="26" fill="#161a19"/><circle cx="252" cy="130" r="21" fill="#fff4cf"/></svg></div><div class="card"><div class="row"><span>Parcels</span><b>3</b></div><div class="row"><span>Distance</span><b>7.4 km</b></div></div><button class="btn" id="go">Start delivery</button></div>
+  <div class="scr" id="B" style="padding:0">${map}<div style="padding:0 20px;margin-top:-28px;position:relative"><div class="card c"><div class="big">Turn right in 200 m</div><p>Mill Lane</p></div><div class="row c" style="padding:18px 4px"><span>Next stop</span><b>12 Mill Lane, 14:42</b></div></div><button class="btn c">I have arrived</button><div id="tint" style="position:absolute;inset:0;background:#0b7a73;opacity:0;pointer-events:none"></div></div>`
+}
+if(S==='morph'){
+  document.body.innerHTML=`<div class="scr" id="A"><h1 class="a">Add your ticket</h1><p class="a">We found your booking</p><div style="height:330px"></div><p class="a">Check the details, then continue.</p><button class="btn a" id="go">Continue</button></div>
+  <div class="scr" id="B" style="background:none"><h1 class="c">Your trip</h1><p class="c">Wednesday 9 December</p><div id="slot" style="height:104px;margin:20px 0"></div><div class="card c"><div class="row"><span>Platform</span><b>4</b></div><div class="row"><span>Coach and seat</span><b>C, 42</b></div></div><button class="btn c">Show code</button></div>
+  <div id="obj" style="top:230px;background:#fff;box-shadow:0 0 0 1px #161a1914,0 24px 48px -30px #161a1955"><div class="ta"><div class="big">London → York</div><p style="margin-top:10px">10:30 to 12:22, coach C, seat 42</p><p>Ref TR8K2LQ9</p></div></div>`
+  const st=document.createElement('div');st.id='st';st.style.cssText='position:absolute;z-index:6;left:20px;top:148px;width:350px;height:150px;clip-path:inset(0 0 46px 0 round 20px);border-radius:20px;background:#12322f;color:#fff;padding:18px 20px'
+  st.innerHTML='<div class="tb"><div style="color:#8fe0d6">On time</div><div class="big">Leaves in 12 min</div></div>';document.body.append(st)
+}
+window.go=()=>{A.forEach(a=>a.cancel());A=[]
+  const b=$('#B');b.style.visibility='visible'
+  if(still){an(b,{opacity:[0,1]},{duration:150});if(S==='morph'){an($('#obj'),{opacity:[1,0]},{duration:150});an($('#st'),{opacity:[0,1]},{duration:150});an($('#A'),{opacity:[1,0]},{duration:150})}return}
+  if(S==='portal'){
+    if(V==='base'){const r=$('#go').getBoundingClientRect()
+      an(b,{clipPath:[`inset(${r.top}px ${390-r.right}px ${844-r.bottom}px ${r.left}px round 14px)`,'inset(0px 0px 0px 0px round 0px)']},{duration:500,easing:'cubic-bezier(.3,0,.1,1)'})
+      an($('#tint'),{opacity:[1,0]},{duration:220,delay:60})                                    // starts as the button's own colour
+      enter('#B .c',225)
+    }else{const l=$('#A svg circle:last-of-type').getBoundingClientRect(),x=l.left+l.width/2,y=l.top+l.height/2,r=l.width/2
+      const k=Math.hypot(Math.max(x,390-x),Math.max(y,844-y))/r*1.02, o={duration:620,easing:'cubic-bezier(.7,0,.3,1)'}
+      $('#A').style.transformOrigin=`${x}px ${y}px`
+      an($('#A'),{transform:['scale(1)',`scale(${k})`]},o)                                    // same easing, so the hole stays glued to the lens
+      an(b,{clipPath:[`circle(${r}px at ${x}px ${y}px)`,`circle(${r*k}px at ${x}px ${y}px)`]},o)
+      an(b,{opacity:[0,1]},{duration:140})
+      enter('#B .c',380)
+    }}
+  if(S==='morph'){
+    if(V==='base'){all('.a,#obj').forEach(e=>an(e,{opacity:[1,0],transform:['none','translateY(-8px)']},{duration:180,easing:IN}))
+      enter('#B h1,#B p.c,#st,#B .card,#B .btn',160)
+    }else{const o={duration:560,easing:IO}
+      all('.a').forEach(e=>an(e,{opacity:[1,0],transform:['none','translateY(-8px)']},{duration:180,easing:IN}))
+      // the new card starts at the old card's exact rectangle, takes over its colour early, then both travel as one
+      an($('#obj'),{transform:['translateY(0)','translateY(-82px)']},o)
+      an($('#st'),{transform:['translateY(82px)','translateY(0)'],clipPath:['inset(0 0 0 0 round 20px)','inset(0 0 46px 0 round 20px)']},o)
+      an($('#st'),{opacity:[0,1]},{duration:140});an($('#obj'),{opacity:[1,0]},{duration:80,delay:140})
+      an($('.ta'),{opacity:[1,0]},{duration:90});an($('.tb'),{opacity:[0,1]},{duration:160,delay:90})   // old text is gone before the new one starts
+      enter('#B h1,#B p.c,#B .card,#B .btn',200)
+    }}
+}
+window.seek=t=>A.forEach(a=>{a.pause();a.currentTime=t})
+window.back=async()=>{const l=A;l.forEach(a=>a.updatePlaybackRate(-1.33));await Promise.allSettled(l.map(a=>a.finished));if(A===l){l.forEach(a=>a.cancel());A=[];$('#B').style.visibility='hidden'}}
+if(S!=='scrub'){$('#B').style.visibility='hidden';if(S==='morph')$('#st').style.opacity=0;$('#go').onclick=go}
+if(S==='scrub'){
+  // recorded positions only: the readout always comes from the log, never from tweening between two ends
+  const log=[[680,'Depot'],[692,'Ring Road'],[705,'Station Road'],[760,'Bridge Street'],[822,'Market Square'],[845,'Mill Lane']],now=845,t0=680
+  const at=m=>log.filter(e=>e[0]<=m).at(-1)[1],hm=m=>`${String(m/60|0).padStart(2,0)}:${String(m%60|0).padStart(2,0)}`
+  document.body.innerHTML=`<div class="scr"><h1>Arriving 14:30 to 15:00</h1><p>3 stops before you</p><div class="card" style="margin-top:20px"><div class="row"><b id="tag">Live</b><span id="when"></span></div><div class="big" id="where"></div><input id="r" type="range" min="${t0}" max="${now}" value="${now}" step="1" aria-label="Replay the route"></div><div class="card" style="margin-top:16px"><div class="row"><span>Arrives in</span><b id="eta">25 min</b></div></div></div>`
+  const r=$('#r');let raf
+  const paint=()=>{const m=+r.value,live=m>=now;$('#tag').textContent=live?'Live':'Replay';$('#tag').style.color=live?'#0b7a73':'#7d5300';$('#when').textContent=hm(m);$('#where').textContent=at(m);r.setAttribute('aria-valuetext',`${live?'Live':'Replay'}, ${hm(m)}, ${at(m)}`)}
+  const home=()=>{cancelAnimationFrame(raf);if(still){r.value=now;return paint()}const a=+r.value,s=performance.now();(function f(t){const p=Math.min(1,(t-s)/380),e=1-(1-p)**3;r.value=Math.round(a+(now-a)*e);paint();if(p<1)raf=requestAnimationFrame(f)})(s)}
+  r.oninput=()=>{cancelAnimationFrame(raf);paint()};r.onpointerup=r.onpointercancel=home;r.onkeydown=e=>{if(e.key==='Escape')home()};r.onblur=home;paint();window.log=log
+}
+</script>

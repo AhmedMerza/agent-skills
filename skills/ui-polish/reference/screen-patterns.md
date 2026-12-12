@@ -52,6 +52,7 @@ device you could not build (data missing) in the API contract table, not as a "l
 | a from → to pair (pickup and drop-off, origin and destination) | two "Label: value" lines side by side | **vertical route**: a start marker and an end marker joined by a line, small label above each value, Edit as one action for the pair |
 | a choice among a few options that differ in price or trade-off (ride type, plan, delivery speed) | a radio-button table | **selectable cards**: icon tile, name, one secondary line merging the other columns ("4 min away · 1–4 passengers"), price at the end; the whole card is the hit target, the chosen one gets an outline and tint, and the primary button names the choice and price and updates with it ("Book Standard · $12.40") |
 | long free text (notes, descriptions) | the full paragraph | a one-line summary + expand |
+| a link, phone number or code the reader must act on, buried in a description | the raw string in the paragraph | **pull it out, near the top**: the action as a button ("Join video call"), the fallback right under it ("Join by phone", number and PIN, copy icon); remove it from the paragraph |
 | the thing to do next | a generic "Save" | **value-carrying action** ("Record balance $4,611") |
 
 ### Key figures — the format follows the question
@@ -217,6 +218,20 @@ stay table-only, because they are scanned row by row.
   meter full-width with its count on the right. Same selected state as the row.
 - Above the list, the hero key figure may be a **people cluster**: overlapping photo/initials bubbles
   sized by activity with a "+2.1k" overflow bubble, instead of a chart.
+
+### 8. Pass / live event (ticket, booking, meeting, pickup, delivery slot)
+Question: *what do I need in my hand right now?*
+- Write down **where the user is standing** when they open it (station floor, two minutes before a
+  call, at the counter). The one or two facts that moment needs lead the screen at display size, above
+  the code and every detail: a platform or gate is its own large tile (36–60px), not a chip or one of
+  three equal stats. Keep the countdown large too, and the code fully in the first screenful.
+- **The lead changes with the clock.** Days before: the date and how to change it. Minutes before: the
+  countdown, the place and the one action (Join, Show code). After: the receipt or what is next.
+- **Say how sure it is.** "Confirmed" only when the data says so; otherwise "Expected, check the
+  boards" beside the value, never in the small print.
+- Tested blind, two builds per side and two judges: with this and the buried-string row, the meeting
+  screen won 4 of 4 and the ticket 3 of 4. In the same test "+" instead of a labelled "Choose size"
+  button, and slots split by part of day for a short list, lost 3 of 4 each: don't add them.
 
 ## Bulk selection and bulk edit (any table where people change many rows at once)
 
