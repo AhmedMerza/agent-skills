@@ -80,3 +80,8 @@ if command -v claude >/dev/null; then
   for f in "$repo"/commands/*.md; do ln -sf "$f" "$HOME/.claude/commands/${f##*/}"; done
   for f in browse.mjs diff-anchor.py mr-note.py usage-report.py; do ln -sf "$repo/scripts/$f" "$HOME/.claude/scripts/$f"; done
 fi
+
+# Host-load tools: `heavy` (shared cap on local test/build runs) and host-guard.sh (cron load guard) go on PATH.
+mkdir -p "$HOME/.local/bin"
+for f in heavy host-guard.sh; do ln -sf "$repo/scripts/$f" "$HOME/.local/bin/$f"; done
+echo "host-load tools linked into ~/.local/bin: heavy host-guard.sh"
