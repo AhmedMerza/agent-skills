@@ -9,13 +9,15 @@
 #    (vite/node/next/artisan serve) older than 24 h (report only)
 #  * load < LOW (60) on 2 consecutive runs: resume exactly the runners this script paused (state.json) and
 #    remove the heavy PAUSE file
+#  * disk: free space on DISK_MOUNT (/) < HOST_GUARD_DISK_MIN_GB (30) on the FIRST run -> same stage 1 + stage 2 as high load
+#    (disk fills in minutes), ALERT line in the log. Resume needs load low AND disk free > MIN + 10 GB. Never deletes files.
 # Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
-# Env overrides (tests): HOST_GUARD_{HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP}, HEAVY_DIR; GITLAB_HOST for glab
+# Env overrides (tests): HOST_GUARD_{DISK_MOUNT,DISK_MIN_GB,DISK_FREE_GB (fake free GB),HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP}, HEAVY_DIR; GITLAB_HOST for glab
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
 # Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
-if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}" ] && [ -z "${HOST_GUARD_GLAB:-}" ]; then
-  echo "host-guard: refusing test mode (HOST_GUARD_STATE_DIR/HOST_GUARD_LOAD set) without HOST_GUARD_GLAB" >&2; exit 2
+if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}${HOST_GUARD_DISK_FREE_GB:-}" ] && [ -z "${HOST_GUARD_GLAB:-}" ]; then
+  echo "host-guard: refusing test mode (HOST_GUARD_STATE_DIR/LOAD/DISK_FREE_GB set) without HOST_GUARD_GLAB" >&2; exit 2
 fi
 mkdir -p "$SD"
 [ -e "$SD/DISABLED" ] && exit 0
@@ -27,19 +29,22 @@ export SD
 # caller PATH stays first (tests put a fake glab there); cron's minimal PATH gets the rest appended
 export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 exec python3 -I - "$@" <<'PY'
-import os, sys, json, time, subprocess, re
+import os, sys, json, time, subprocess, re, shutil
 sd = os.environ['SD']
 HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60))
 KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '3,13').split(',') if x.strip()}
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
+DISK_MOUNT = os.environ.get('HOST_GUARD_DISK_MOUNT', '/'); DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
 logp = os.path.join(sd, 'guard.log'); stp = os.path.join(sd, 'state.json')
 now = time.strftime('%F %T')
 load = float(os.environ.get('HOST_GUARD_LOAD') or open('/proc/loadavg').read().split()[1])
+try: disk = float(os.environ.get('HOST_GUARD_DISK_FREE_GB') or shutil.disk_usage(DISK_MOUNT).free / 2**30)
+except OSError: disk = None
 if os.path.exists(logp) and os.path.getsize(logp) > 5_000_000: os.replace(logp, logp + '.1')
 try: st = json.load(open(stp))
 except Exception: st = {}
-st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False)
+st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False); st.setdefault('disk_low', False)
 out = []
 def log(s): out.append(s)
 
@@ -58,13 +63,18 @@ def procs():
         rows.append(dict(pid=p[0], user=p[1], cpu=float(p[2]), age=int(p[3]), args=p[4][:110], cwd=cwd))
     return rows
 P = procs()
-log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW:g})')
+log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW:g}) disk_free={"?" if disk is None else f"{disk:.1f}"}GB (min {DISK_MIN:g})')
 for p in P[:15]:
     log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
 
 st['hi'] = st['hi'] + 1 if load > HIGH else 0
 st['lo'] = st['lo'] + 1 if load < LOW else 0
 
+# disk: trips on the first run below MIN; clears only above MIN+10 (hysteresis); in between keeps its state
+disk_new = False
+if disk is not None:
+    if disk < DISK_MIN: disk_new = not st['disk_low']; st['disk_low'] = True
+    elif disk > DISK_MIN + 10: st['disk_low'] = False
 DEV = re.compile(r'(vite|next (dev|start)|nuxt|webpack|artisan serve|npm run dev|pnpm (run )?dev|yarn dev|node .*(dev-server|serve))', re.I)
 def old_dev():
     return [p for p in P if p['age'] > 86400 and DEV.search(p['args']) and 'host-guard' not in p['args']]
@@ -95,15 +105,16 @@ def alert(msg):
         except (OSError, subprocess.TimeoutExpired): pass
     log('  ALERT: ' + msg)
 
-if st['hi'] >= 2:
+if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and extra MR runners (resume when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
+if st['hi'] >= 2 or st['disk_low']:
     # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
     try:
         os.makedirs(os.path.dirname(HEAVY_PAUSE), exist_ok=True); open(HEAVY_PAUSE, 'a').close()
-        if not st['heavy_paused']:
+        if not st['heavy_paused'] and st['hi'] >= 2:
             alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); MR runners untouched unless load stays high. Nothing killed')
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
-if st['hi'] >= 3 and st['heavy_paused']:
+if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
     # stage 2: pause extra MR runners, never the KEEP runners (project assignment != job tag eligibility)
     rs = runners()
     newly = []
@@ -118,9 +129,9 @@ if st['hi'] >= 3 and st['heavy_paused']:
         od = old_dev()
         extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
         alert(f'5-min load {load} > {HIGH:g} 3 runs: paused extra MR runners {newly}; kept runners: {kept_s} (HOST_GUARD_KEEP) (resume automatically when load < {LOW:g} twice). Nothing killed{extra}')
-    elif st['hi'] == 3:
+    elif st['hi'] == 3 and not st['disk_low']:
         alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; kept runners: {kept_s} (HOST_GUARD_KEEP))')
-elif st['lo'] >= 2 and (st['paused'] or st['heavy_paused']):
+elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['heavy_paused']):
     left = []
     for i in st['paused']:
         p = sh([GLAB, 'api', '-X', 'PUT', f'runners/{i}', '-f', 'paused=false'])
@@ -132,7 +143,7 @@ elif st['lo'] >= 2 and (st['paused'] or st['heavy_paused']):
     except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
     was = st['heavy_paused']; st['heavy_paused'] = False
     if done or was: alert(f'load {load} < {LOW:g} twice: resumed MR runners {done} and heavy slots')
-if load > HIGH:
+if load > HIGH or st['disk_low']:
     od = old_dev()
     log(f'  dev servers >24h (report only): ' + (', '.join(f'pid={p["pid"]}/{p["age"]//86400}d/{p["cpu"]:.0f}%/{p["cwd"]}' for p in od[:10]) or 'none'))
 log(f'  paused-by-guard={st["paused"]}')

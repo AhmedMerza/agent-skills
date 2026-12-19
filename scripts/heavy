@@ -8,7 +8,7 @@
 # Targeted test runs: at most HEAVY_SLOTS (default 3) at once host-wide; every other command (batches, audits,
 # builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19; waiters queue fairly per lane
 # (one waiter polls for a free slot at a time, so the longest waiter goes next). No kills.
-# While $HEAVY_DIR/PAUSE exists (host-guard, high load) no NEW slot is granted in either lane.
+# While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
 [ $# -gt 0 ] || { echo "usage: heavy <command...>" >&2; exit 64; }

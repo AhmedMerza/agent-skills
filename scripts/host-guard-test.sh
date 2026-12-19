@@ -37,6 +37,7 @@ G
 chmod +x "$t/glab"; cp "$t/glab" "$t/bin/glab"
 export PATH="$t/bin:$PATH" FAKE_DIR="$t" FAKE_LOG="$t/glab.log" FAKE_PUTS="$t/puts.log"; : > "$FAKE_PUTS"
 export HOST_GUARD_GLAB="$t/glab" HOST_GUARD_STATE_DIR="$t/state" HEAVY_DIR="$t/heavy" HOST_GUARD_ALERT_FILE="$t/alert" HOST_GUARD_NOTIFY=0
+export HOST_GUARD_DISK_FREE_GB=500 HOST_GUARD_DISK_MIN_GB=30   # fake free GB: never read the real disk
 guard() { HOST_GUARD_LOAD=$1 "$guard_sh" >/dev/null 2>&1; }
 puts() { sort "$FAKE_PUTS" | tr '\n' ' '; }
 
@@ -55,4 +56,25 @@ guard 10; guard 10              # lo twice: resume
 ls "$t"/paused.* >/dev/null 2>&1 && fail "runners still paused"
 [ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE not removed"
 grep -q "runners?per_page" "$FAKE_LOG" || fail "fake glab never saw the runner list call (guard not using it)"
+
+# --- disk trigger: first run below threshold pauses (stage 1 + 2); 30..40 GB stays paused; >40 resumes; load-high+disk-ok unchanged
+: > "$FAKE_PUTS"; rm -rf "$t/state" "$t/heavy" "$t/alert"
+HOST_GUARD_DISK_FREE_GB=20 guard 10    # load low, disk 20 < 30, first run
+[ -e "$t/heavy/PAUSE" ] || fail "disk low: no PAUSE on first run"
+[ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "disk low: stage 2 PUTs wrong: $(puts)"
+[ ! -e "$t/paused.3" ] && [ ! -e "$t/paused.13" ] || fail "disk low: keep-list runner paused"
+grep -q "ALERT: disk free 20.0 GB < 30" "$t/state/guard.log" || fail "no disk ALERT line in log"
+: > "$FAKE_PUTS"
+HOST_GUARD_DISK_FREE_GB=35 guard 10; HOST_GUARD_DISK_FREE_GB=35 guard 10
+[ -e "$t/heavy/PAUSE" ] && [ -e "$t/paused.4" ] || fail "disk 35 (hysteresis band) resumed"
+[ ! -s "$FAKE_PUTS" ] || fail "disk 35: unexpected PUTs: $(puts)"
+HOST_GUARD_DISK_FREE_GB=45 guard 10
+[ ! -e "$t/heavy/PAUSE" ] || fail "disk 45: PAUSE not removed"
+ls "$t"/paused.* >/dev/null 2>&1 && fail "disk 45: runners still paused"
+rm -rf "$t/state" "$t/heavy"; : > "$FAKE_PUTS"
+HOST_GUARD_DISK_FREE_GB=500 guard 150; HOST_GUARD_DISK_FREE_GB=500 guard 150
+[ -e "$t/heavy/PAUSE" ] && [ ! -s "$FAKE_PUTS" ] || fail "load high + disk ok changed (hi=2)"
+HOST_GUARD_DISK_FREE_GB=500 guard 150
+[ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "load high + disk ok hi=3 wrong: $(puts)"
+grep -q "ALERT: disk" "$t/state/guard.log" && fail "disk ALERT with disk ok"
 echo "host-guard-test: PASS"
