@@ -33,6 +33,9 @@ Not generic taste, and not the CSV stock. Judge and propose against these, in th
    Read its **Current preference** section before proposing a direction. A reference explicitly
    marked primary outranks the family average; translate its design grammar to the product rather
    than averaging it back into the generic house look or copying its retail content literally.
+   A reference the user brings for an *idea* (a video or app they like "how things react") is not
+   a look to adopt: take its mechanism into the app's own identity per `../ui-polish/reference/
+   screen-patterns.md` "Living state", and offer no direction that wears the reference's style.
    What they share: warm paper or near-monochrome surfaces; colour reserved for data and for the
    consequence of an action; pastel accent gradients carrying dark same-hue text; one variable
    sans doing all the hierarchy by weight; soft long negative-spread shadows instead of borders;
