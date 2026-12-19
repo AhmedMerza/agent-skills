@@ -181,6 +181,18 @@ Then:
      rendered page compare each image's displayed width with `naturalWidth` and with its column.
      *(an install guide stretched a Windows SmartScreen dialog across a 1,100px card: huge,
      blurry, and it buried the step text; every check passed and the designer caught it.)*
+   - **An image someone reads to decide is readable where it sits, before anyone opens it.**
+     This is the lower bound of the rule above. It covers proof screenshots, receipts, documents
+     and evidence photos, and a zoom viewer behind the image does not excuse the preview. The
+     preview uses the full content width (cap ~360 dp/px per image, so a phone screenshot's text
+     lands at ~12–13 px). The image's whole width is visible (`fitWidth`/`contain`, `object-fit:
+     contain`): never a centre crop (`cover`), which cuts text mid-word. It is decoded at display
+     resolution (Flutter `cacheWidth` >= width × devicePixelRatio; web `srcset`), never a stamp
+     upscaled from a small decode. A tall image shows its top part with a visible "tap to see it
+     full size" cue. Square or `cover` thumbnails are for picking between photos, not for
+     reading. Check it: render with a real 1080×2400 screenshot and a wide landscape image, and
+     read the text in the preview without opening it. If you can't read it, it is a defect.
+     *(2026-12-19, an admin app's schedule-change approval queue: a customer's proof screenshot sat in the approval card as an 88×112 `BoxFit.cover` stamp decoded at 176px. It showed a blurry middle strip, "VED BY M / ner no re". The zoom viewer behind it was fine, the 1x1 test image fitted any box, and the personas tapped through, so ui-polish, ship-check and the walkthrough all passed it.)*
 5. **Answer the page's question with devices, and say what data they need.** Write the one
    question the screen answers, pick its archetype in [screen patterns](reference/screen-patterns.md),
    and replace text with devices (stepper, threshold meter, split well, key figure with comparison,
@@ -233,7 +245,8 @@ Then:
    session-ending control (logout, disconnect, delete, clear cart) be hit by accident? It sits
    away from routine taps (a menu or settings, not the home screen) or asks to confirm. (8) does
    every image someone must read (screenshot, receipt, proof, document) open large and zoom to
-   full size at the clicked point, with pan and "open original"? Check this with a real-size
+   full size at the clicked point, with pan and "open original"? And before it is opened, can
+   its text be read in the preview, with the image's full width shown, sharp and not cropped? Check this with a real-size
    (~1080×2400) image. Any "no" is a defect. Compare against the sibling
    screen and the house-style proportions, and fix overlap, misalignment, cramped or half-empty
    areas, touch targets under 44 CSS px (web) or 48 dp (Flutter), and fallback icons where a photo belongs. For every
@@ -371,6 +384,13 @@ Don't write the motion yourself; `animate` owns it.
       before they happen, and Undo is offered. No "clear the cart first" guard. A lock exists only for
       an irreversible external fact, and it explains itself and offers the route (void, refund,
       new order).
+- [ ] OS permissions (notifications, camera, Bluetooth, location, NFC, microphone, photos...) are
+      asked just in time: only when a feature first needs it, after a one-line plain reason, never
+      as a batch at app start or onboarding. If denied, the feature says what is off and offers a
+      route to Settings; it never re-nags on every open.
+- [ ] Any feature that plays an alert sound (e.g. incoming orders) lets the user see and hear it
+      the first time it fires (or at setup): louder/quieter, pick another sound, test it. Saved
+      per device; volume is never silently zero.
 - [ ] Screenshots are of the busiest real state with full data, and the step 8 visual rubric was
       answered from the opened images.
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.

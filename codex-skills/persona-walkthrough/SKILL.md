@@ -15,7 +15,7 @@ Read `../../skills/persona-walkthrough/SKILL.md` relative to this file's real pa
 
 A launch message should contain no product explanation: “Read `<brief-absolute-path>` and follow it exactly. Use `<wrapper-absolute-path>` for all screen actions. For PNGs, call `tools.view_image` through `functions.exec` and inspect the returned image. Do not read the repository, docs, logs, APIs, or database. Report only what you observed on screen.”
 
-If blind subagents or the screen driver are unavailable, report that coverage limit rather than simulating a persona yourself.
+If `collaboration.spawn_agent` is unavailable or capped, do not skip: start each persona as a fresh `claude -p` / `codex exec` process per the shared skill's **No subagent tool** section. If the screen driver is unavailable, report that coverage limit rather than simulating a persona yourself. Persona walkthrough is required for UI changes.
 
 ## Live-session soak: apps with background sync, sessions or auth
 
