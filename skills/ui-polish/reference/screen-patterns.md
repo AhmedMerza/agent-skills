@@ -100,12 +100,50 @@ A table of plain text is the most overwhelming screen there is. In every table:
 - every table has a **density toggle** (compact ↔ comfortable) in its header row, remembered per
   user; the row height tweens between the two (motion owned by `animate`);
 - numbers right-aligned, tabular, with their unit; totals row or key figures above, not below;
-- mobile: rows become stacked cards with the same devices, first N + "Show all".
+- mobile: rows become stacked cards with the same devices, first N, then at most 5 more per tap
+  with the remaining count, then "Show all" (see [Living state](#living-state--the-visual-moves-when-the-world-does)).
 - **Show the exception, not the norm:** a value that is the same on most rows ("Active", "0.000",
   "Paid") leaves the cell blank; only the unusual row gets its chip ("Paused until 23 Nov"). Keep
   the field as a filter so it stays findable.
 - **A row alert names its fix:** when one step resolves it, the chip *is* that action ("Assign
   driver", not "Unassigned"), not a status chip plus a second button. No one-step fix → plain chip.
+
+### Living state — the visual moves when the world does
+
+A picture that changes with real state (an ETA moves the vehicle, orders waiting fill the shop
+window, shift progress moves the sun) is worth more than a static chart. Rules, learned from a
+user rejecting a reference's look while loving its notions:
+- **Take the notion, keep the look.** When a reference (a video, a site, another app) shows an
+  idea the user likes, extract the mechanism — *which state drives which visual* — and build it in
+  this app's own identity. Never restyle the screen to the reference's palette, type or
+  illustration style, and don't offer that as an option.
+- **Liked design → additive change.** If the user is happy with the current screen, the notion
+  replaces one strip or card, not the page. Show "current" and "current + the notion" side by side.
+- **Every visual carries a real value.** Level = quantity, position = progress, light = time that
+  matters to this user (a shift, local sunrise/sunset, opening hours — mirrored in RTL). A readable
+  tabular figure sits beside it. Decoration that encodes nothing is cut.
+- **The app's own images first.** Before drawing anything, look for the app's assets and the code
+  that already maps data to them (vehicle sprites by vehicle type, the vendor's banner and logo,
+  product and category photos). Reuse that mapping. Draw only what has no asset.
+- **A borrowed image must fit its context.** A banner or photo whose content contradicts where it
+  sits is worse than a typeset fallback (store name in the scene's material). Always build the
+  fallback for "no image".
+- **Drawn art clears a bar or is cut.** One illustration style per product, layered depth
+  (shading, reflection, interior), and variants by the product's real domain types (one shop front
+  per shop category, not one generic shop). A flat, basic drawing reads as cheap — worse than none.
+- **Honest unknown.** Data down shows the object ghosted or hatched with "unavailable" and a retry,
+  never an empty jar or an empty street.
+- **Don't bury the daily controls.** A rich live view must not push the shortcuts people use every
+  day below the first screen. Default compact (≈3 rows), expand on tap, and when users differ offer
+  a remembered switch (e.g. Cards | Lanes). Measure where the shortcuts land at phone height.
+- **Redesigning a screen people use daily ships with the old one as a choice.** The new layout
+  is the default; a small "Layout: New | Classic" switch keeps the previous one, remembered per
+  user. Both stay fully working until the user decides to retire Classic.
+- **Reveal in steps.** "+N more" reveals at most 5 more per tap with the remaining count
+  ("Show 5 more · 23 left"), offers "Show less", and hands off to the full filtered list once a
+  dozen or so are shown. Test with a busy-day dataset (dozens of rows), not the happy three.
+- **Where it belongs:** overviews and owner/merchant/vendor moments. Not the speed path (a till's
+  sale flow, data entry), where it only costs time.
 
 ## Device vocabulary (build these once, in the kit — web and Flutter)
 
@@ -324,3 +362,6 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] Table cells show only the exception (normal = blank); a row alert with a one-step fix is that action, not a chip plus a button.
 - [ ] Zero values are neutral; non-zero counts keep their hue in its readable text tone; red/amber only for exceptions.
 - [ ] No raw server enums, hard-coded English, or developer copy in the Arabic or English UI.
+- [ ] Living visuals: each encodes a real value with the figure beside it, uses the app's own images and mapping before drawing, has a "no image" and a "data down" state, and keeps the daily shortcuts in the first screen (compact default or a remembered switch).
+- [ ] A reference's notions were applied in this app's own look; nothing was restyled to the reference.
+- [ ] "Show more" reveals ≤ 5 per tap with the remaining count and "Show less"; checked with dozens of rows.
