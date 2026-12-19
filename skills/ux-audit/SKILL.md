@@ -84,6 +84,7 @@ Rank the findings. High-impact + low-effort first (the copy fix, the removed fie
 **Mobile (Flutter):**
 - Taps-to-goal and thumb reach — is the primary action in the bottom third, reachable one-handed? Not stranded top-right.
 - Permission and login *gates* — asked on launch (bad) vs. in-context at the moment they're needed (good). Forced account creation before any value is a classic mobile leak.
+- OS permissions (notifications, camera, Bluetooth, location, NFC, mic, photos) must be just-in-time with a one-line reason first, never a batch at launch/onboarding; a denial explains what is off and links to Settings, no re-nagging. Alert sounds (e.g. incoming orders) get a first-use preview with volume/sound choice; never silently zero.
 - Onboarding length — every pre-value screen sheds users; can it be skipped or deferred?
 - Dead ends on error/empty states are worse on mobile — no next step often means an uninstall. Always give the action.
 - Store-compliance: any dark pattern is also a **rejection risk** — call it out with that stake.

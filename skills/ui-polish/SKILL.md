@@ -348,6 +348,13 @@ Don't write the motion yourself; `animate` owns it.
 - [ ] Alerts and banners follow the transient-chrome rules (step 4): one-line notification + one
       action, detail behind a tap, <= ~1/8 viewport and never over the primary task, no blocking
       modal, one per event, red/amber only for real problems, disabled controls say why.
+- [ ] OS permissions (notifications, camera, Bluetooth, location, NFC, microphone, photos...) are
+      asked just in time: only when a feature first needs it, after a one-line plain reason, never
+      as a batch at app start or onboarding. If denied, the feature says what is off and offers a
+      route to Settings; it never re-nags on every open.
+- [ ] Any feature that plays an alert sound (e.g. incoming orders) lets the user see and hear it
+      the first time it fires (or at setup): louder/quieter, pick another sound, test it. Saved
+      per device; volume is never silently zero.
 - [ ] Screenshots are of the busiest real state with full data, and the step 8 visual rubric was
       answered from the opened images.
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.
