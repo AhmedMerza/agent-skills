@@ -247,7 +247,13 @@ Then:
    every image someone must read (screenshot, receipt, proof, document) open large and zoom to
    full size at the clicked point, with pan and "open original"? And before it is opened, can
    its text be read in the preview, with the image's full width shown, sharp and not cropped? Check this with a real-size
-   (~1080×2400) image. Any "no" is a defect. Compare against the sibling
+   (~1080×2400) image. (9) does a bulk action that changes money or quantities (fees,
+   commissions, prices, balances, stock) preview its effect in the confirm step, before anything
+   moves? Each row's current → new value, the current and new totals, the net difference (signed,
+   accented) and, where it helps judge, the average per row; "—" until the input is valid; sums
+   in the smallest unit (cents, fils) so totals don't drift; the confirm button stays on screen at
+   phone width. A confirm step showing only the input and a count hides a wrong amount or a stray
+   row until after the money moved. Any "no" is a defect. Compare against the sibling
    screen and the house-style proportions, and fix overlap, misalignment, cramped or half-empty
    areas, touch targets under 44 CSS px (web) or 48 dp (Flutter), and fallback icons where a photo belongs. For every
    changed region, measure its boundary against its immediate visual neighbours at each required
