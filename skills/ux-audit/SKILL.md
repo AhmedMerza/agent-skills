@@ -63,7 +63,11 @@ For each friction point, name the mechanism so the recommendation is arguable, n
 **Scale check (always, on rendered screenshots):** an image that dominates the viewport while
 the instruction it illustrates is a line of text, or any image displayed wider than its natural
 size or than ~60% of its text column on desktop, is a finding: it pushes the actual step out of
-view and reads as unfinished. Name the image and the size it should be.
+view and reads as unfinished. The opposite is a finding too, and usually the worse one. An
+image the user must read to act (proof, receipt, document, screenshot) that previews as a
+thumbnail, is centre-cropped, cuts text mid-word, or is blurry from a small decode makes the
+user decide blind or open every item. It is High when the image is the evidence for a decision
+(approve/reject, accept/dispute). Name the image and the size it should be. *(2026-12-19, an admin app's schedule-change approval queue: a customer's proof screenshot sat in the approval card as an 88×112 `BoxFit.cover` stamp decoded at 176px. It showed a blurry middle strip, "VED BY M / ner no re". The zoom viewer behind it was fine, the 1x1 test image fitted any box, and the personas tapped through, so ui-polish, ship-check and the walkthrough all passed it.)*
 
 ### 4. Prioritize — impact × effort, tied to the goal
 Rank the findings. High-impact + low-effort first (the copy fix, the removed field, the moved button, the missing next-step link), bigger bets flagged as bigger bets (re-sequencing a flow, adding a guest path). Each recommendation names: the friction, the principle, the concrete change, and the expected effect on *this page's* goal *for its real viewer*. Be honest about uncertainty — "likely helps completion; worth an A/B test" beats a fake precise number.
@@ -80,6 +84,7 @@ Rank the findings. High-impact + low-effort first (the copy fix, the removed fie
 **Mobile (Flutter):**
 - Taps-to-goal and thumb reach — is the primary action in the bottom third, reachable one-handed? Not stranded top-right.
 - Permission and login *gates* — asked on launch (bad) vs. in-context at the moment they're needed (good). Forced account creation before any value is a classic mobile leak.
+- OS permissions (notifications, camera, Bluetooth, location, NFC, mic, photos) must be just-in-time with a one-line reason first, never a batch at launch/onboarding; a denial explains what is off and links to Settings, no re-nagging. Alert sounds (e.g. incoming orders) get a first-use preview with volume/sound choice; never silently zero.
 - Onboarding length — every pre-value screen sheds users; can it be skipped or deferred?
 - Dead ends on error/empty states are worse on mobile — no next step often means an uninstall. Always give the action.
 - Store-compliance: any dark pattern is also a **rejection risk** — call it out with that stake.

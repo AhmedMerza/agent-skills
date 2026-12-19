@@ -83,6 +83,7 @@ Look for each signature below:
 | Diacritics/Arabic ascenders clipped | Tight `line-height` + `overflow: hidden` | Looser line-height on clamped text (Arabic needs more than Latin) |
 | Translated label overflows a button | Fixed `width` | Width from content with `min-width` |
 | Broken-image icon | No error fallback | `@error` fallback; `aspect-ratio` + `object-fit: cover` |
+| Proof/receipt/screenshot preview shows a blurry fragment cut mid-word | `cover` crop into a small thumbnail, decoded below display size; tested with a 1x1 or small image that fits any box | Full content width (cap ~360), `fitWidth`/`contain`, decode at width × DPR, tall images top-aligned with a "see full size" cue. Feed a real 1080×2400 screenshot **and** a 1600×900 landscape |
 | Pointer cursor, nothing happens | Link only rendered when a field exists | Render the affordance only with the target, or fall back to the parent route |
 | Numbers jitter as they update | Proportional figures | `font-variant-numeric: tabular-nums` |
 | Raw `&amp;`, `<b>` or HTML from a vendor description | Wrong escaping layer | Escape once; `v-html` only on sanitized content |

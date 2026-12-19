@@ -77,6 +77,10 @@ Commonly-confused pairs, per-flow traps, and the reasoning behind the order: [do
 
 The pipeline above is documentation, so it does not by itself make an agent choose a skill. Run `python3 ~/agent-skills/scripts/install-guidance.py` after cloning or pulling. It installs the short routing policy from `guidance/AGENT_WORKFLOW.md` into the global instruction file of every installed agent CLI (see Install) using a replaceable managed block, preserving other instructions. Re-run it after the policy changes; restart each agent or start a new session to load it. The policy asks agents to name and actually apply the relevant skill at each stage, while skipping gates that do not fit the task. An explicit skill invocation still wins.
 
+## Host load protection
+
+`scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, pauses the non-protected `xeroz` MR GitLab runners when 5-min load stays above 100 and resumes exactly those below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
+
 ## Commands
 
 Claude Code slash commands (all of them are also skills in `skills/`; Kimi runs them as `/skill:<name>`).

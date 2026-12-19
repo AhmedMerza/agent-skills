@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# heavy — host-wide cap on HEAVY local jobs (tests, codegen, builds) across ALL projects and agents.
+# Usage: heavy <command...>
+#   heavy flutter test test/foo_test.dart      (fvm flutter test works too; --concurrency=4 is added)
+#   heavy php artisan test --filter=FooTest    heavy vendor/bin/pest tests/Feature/FooTest.php
+#   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
+#   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
+# At most HEAVY_SLOTS (default 3) run at once host-wide, each at nice 19; waiters queue fairly on queue.lock
+# (one waiter polls for a free slot at a time, so the longest waiter goes next).
+# Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
+set -u
+[ $# -gt 0 ] || { echo "usage: heavy <command...>" >&2; exit 64; }
+
+# Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
+is_test=0; has_target=0
+case " $* " in
+  *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
+esac
+if [ "$is_test" = 1 ]; then
+  prev_dd=0
+  for a in "$@"; do
+    case "$a" in
+      --filter*|--filter=*|-k|-k*|-m|--testsuite*|--group*|--test-name*|--name*|--plain-name*|-t|--grep*) has_target=1 ;;
+      *_test.dart|*Test.php|*.test.*|*.spec.*|test_*.py|*_test.py|*.py::*|test/*|tests/*|*/test/*|*/tests/*|*__tests__*) has_target=1 ;;
+    esac
+  done
+  if [ "$has_target" = 0 ]; then
+    echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
+    exit 64
+  fi
+fi
+
+args=("$@")
+# flutter test: cap tester processes
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = test ] && [ "$i" -gt 0 ] && [[ "${args[$((i-1))]}" == *flutter ]]; then
+    case " $* " in *" --concurrency"*) ;; *) args=("${args[@]:0:$((i+1))}" --concurrency=4 "${args[@]:$((i+1))}") ;; esac
+    break
+  fi
+done
+
+dir="${HEAVY_DIR:-/tmp/heavy-slots}"; n="${HEAVY_SLOTS:-3}"
+mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
+exec 8>"$dir/queue.lock"
+flock 8   # wait our turn in the queue
+echo "[heavy] head of queue $(date +%T): ${args[*]}" >&2
+while :; do
+  for s in $(seq 1 "$n"); do
+    exec 9>"$dir/slot$s"
+    if flock -n 9; then
+      echo "[heavy] slot $s/$n acquired $(date +%T)" >&2
+      exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
+      exec nice -n 19 "${args[@]}"
+    fi
+    exec 9>&-
+  done
+  sleep 5
+done
