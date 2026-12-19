@@ -143,6 +143,37 @@ Then:
      its tint, not on white: >= 4.5:1. *(a till: every normal order carried a red "Jahez" chip,
      so normal orders read as alerts; the alert's red-on-pink text was washed out.)*
    - **A disabled control says why, in words** beside it. A greyed button with no reason is a bug.
+   - **People change their mind; the screen lets them.** Choices that set up later work stay
+     changeable after that work starts. Examples: the branch or store, the channel (dine-in,
+     takeaway, delivery, which delivery app), the customer, the table, the price list, the order
+     type. Users pick the wrong one or forget to pick, and they notice only after the cart has items.
+     Never disable, hide or refuse such a selector because the cart, form or sale is non-empty.
+     "Clear the cart first" is a lockout, not a safeguard. On change:
+     1. Carry the work over and recompute it: prices, tax, availability, modifiers.
+     2. Say in one line what changed ("3 items repriced for Delivery App, +1.200").
+     3. Ask once, before applying, only when something will be lost: an item not sold on the new
+        channel, a discount that no longer applies. Name the lost items and keep the rest.
+        Offer Undo after the change.
+     4. Never silently drop, reprice or keep stale data.
+     5. When the work belongs to the old context, park it there and restore it on return.
+        Example: an unpaid dine-in bill stays at its branch, because the customer pays after the
+        meal.
+     6. A switch never waits on the network, sync, validation or a background audit. It uses
+        cached data and catches up afterwards.
+
+     Gate on the real hazard (money taken, an unsettled card payment), never on a proxy such as
+     `lines.isNotEmpty`. A lock is allowed only for a real external fact that cannot be undone in-app, such as a
+     captured payment, an order already sent to the kitchen or partner, or a closed shift. Even
+     then the control stays visible, says why in words, and offers the real route: void, refund,
+     re-send, or "new order with these items". A guard that exists only because the code was
+     easier to write that way is a bug. Check it: fill the flow, then go back and change every
+     earlier choice. *(a till, 2026-12: the delivery-app picker was locked on
+     `lines.isNotEmpty`, and the owner asked "why not update the prices only?". The fix
+     repriced the unpaid lines and showed the difference, and the lock now applies only after
+     payment. Branch switch was blocked by any open cart, which the owner asked about 6 times.
+     The first fix only opened the blocking cart; the real fix parked it at its branch. An
+     offline picker also greyed out an already-cached branch with "Connect to prepare this
+     branch".)*
    - **Images at honest size.** A screenshot, diagram or photo is never shown larger than its
      natural pixel size (no upscaling blur), and an instructional screenshot is at most ~520px or
      60% of the text column on desktop (full width only on phone), cropped tight to the part the
@@ -335,6 +366,11 @@ Don't write the motion yourself; `animate` owns it.
 - [ ] Alerts and banners follow the transient-chrome rules (step 4): one-line notification + one
       action, detail behind a tap, <= ~1/8 viewport and never over the primary task, no blocking
       modal, one per event, red/amber only for real problems, disabled controls say why.
+- [ ] Every earlier choice (branch, channel or delivery app, customer, order type...) can still
+      be changed after work is added. The work carries over and is recomputed, losses are named
+      before they happen, and Undo is offered. No "clear the cart first" guard. A lock exists only for
+      an irreversible external fact, and it explains itself and offers the route (void, refund,
+      new order).
 - [ ] Screenshots are of the busiest real state with full data, and the step 8 visual rubric was
       answered from the opened images.
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.
