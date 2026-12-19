@@ -5,8 +5,10 @@
 #   heavy php artisan test --filter=FooTest    heavy vendor/bin/pest tests/Feature/FooTest.php
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
-# At most HEAVY_SLOTS (default 3) run at once host-wide, each at nice 19; waiters queue fairly on queue.lock
-# (one waiter polls for a free slot at a time, so the longest waiter goes next).
+# Targeted test runs: at most HEAVY_SLOTS (default 3) at once host-wide; every other command (batches, audits,
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19; waiters queue fairly per lane
+# (one waiter polls for a free slot at a time, so the longest waiter goes next). No kills.
+# While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
 [ $# -gt 0 ] || { echo "usage: heavy <command...>" >&2; exit 64; }
@@ -39,16 +41,27 @@ for i in "${!args[@]}"; do
   fi
 done
 
-dir="${HEAVY_DIR:-/tmp/heavy-slots}"; n="${HEAVY_SLOTS:-3}"
+dir="${HEAVY_DIR:-/tmp/heavy-slots}"
+# Two lanes: targeted test runs ("test", HEAVY_SLOTS, default 3) and everything else — wrapper scripts,
+# audits, batches, builds ("batch", HEAVY_BATCH_SLOTS, default 1) — so a long batch never blocks a targeted test.
+if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-3}"
+else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-1}"; fi
+poll="${HEAVY_POLL:-5}"
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
-exec 8>"$dir/queue.lock"
+exec 8>"$dir/$qlock"
 flock 8   # wait our turn in the queue
-echo "[heavy] head of queue $(date +%T): ${args[*]}" >&2
+echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
+paused_said=0
 while :; do
+  # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
+  if [ -e "$dir/PAUSE" ]; then
+    [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
+    sleep "$poll"; continue
+  fi
   for s in $(seq 1 "$n"); do
-    exec 9>"$dir/slot$s"
+    exec 9>"$dir/$pre$s"
     if flock -n 9; then
-      echo "[heavy] slot $s/$n acquired $(date +%T)" >&2
+      echo "[heavy] $lane slot $s/$n acquired $(date +%T)" >&2
       exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
       # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
       # container, dev server) must not inherit the lock and hold the slot.
@@ -61,5 +74,5 @@ while :; do
     fi
     exec 9>&-
   done
-  sleep 5
+  sleep "$poll"
 done

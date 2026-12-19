@@ -58,4 +58,36 @@ if kill -0 "$child" 2>/dev/null; then
   exit 1
 fi
 
+# --- lanes: test command takes a test slot; non-test takes the batch slot, test slots stay free ---
+ld="$dir/lanes"
+HEAVY_DIR="$ld" HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 "$heavy_bin" bash -c 'sleep 30' >/dev/null 2>&1 &
+batch1=$!; sleep_pids+=("$batch1")
+sleep 1
+# a test-shaped command (fake "pytest" with -k target) must start although the batch slot is held
+mkdir -p "$dir/bin"; printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/pytest"; chmod +x "$dir/bin/pytest"
+export TESTMARK="$dir/test.ran"
+HEAVY_DIR="$ld" HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 PATH="$dir/bin:$PATH" "$heavy_bin" pytest -k foo >"$dir/lane.out" 2>&1
+[ -e "$TESTMARK" ] || { echo "test command blocked by batch lane" >&2; exit 1; }
+grep -q "(test)" "$dir/lane.out" && grep -q "test slot" "$dir/lane.out" || { echo "test command did not use test lane/slot" >&2; cat "$dir/lane.out" >&2; exit 1; }
+# a second batch command must wait while the batch slot is held
+b2="$dir/b2.started"
+HEAVY_DIR="$ld" HEAVY_BATCH_SLOTS=1 HEAVY_POLL=1 "$heavy_bin" bash -c 'touch "$1"' bash "$b2" >/dev/null 2>&1 &
+b2pid=$!; sleep_pids+=("$b2pid")
+sleep 2
+[ ! -e "$b2" ] || { echo "second batch ran while batch slot held" >&2; exit 1; }
+kill "$b2pid" 2>/dev/null; kill "$batch1" 2>/dev/null; wait 2>/dev/null
+
+# --- PAUSE: a waiter does not start; removing PAUSE lets it start ---
+pd="$dir/pause"; mkdir -p "$pd"; touch "$pd/PAUSE"
+ps_mark="$dir/pause.started"
+HEAVY_DIR="$pd" HEAVY_POLL=1 "$heavy_bin" bash -c 'touch "$1"' bash "$ps_mark" >"$dir/pause.out" 2>&1 &
+pp=$!; sleep_pids+=("$pp")
+sleep 2
+[ ! -e "$ps_mark" ] || { echo "ran despite PAUSE" >&2; exit 1; }
+grep -q "host busy" "$dir/pause.out" || { echo "no pause message" >&2; exit 1; }
+rm "$pd/PAUSE"
+for _ in $(seq 1 10); do [ -e "$ps_mark" ] && break; sleep 0.5; done
+[ -e "$ps_mark" ] || { echo "did not start after PAUSE removed" >&2; exit 1; }
+wait "$pp" 2>/dev/null
+
 echo "heavy-test: PASS"
