@@ -50,7 +50,14 @@ while :; do
     if flock -n 9; then
       echo "[heavy] slot $s/$n acquired $(date +%T)" >&2
       exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
-      exec nice -n 19 "${args[@]}"
+      # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
+      # container, dev server) must not inherit the lock and hold the slot.
+      nice -n 19 "${args[@]}" 9>&- <&0 &
+      child=$!
+      trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+      wait "$child"; rc=$?
+      while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+      exit "$rc"
     fi
     exec 9>&-
   done
