@@ -74,5 +74,13 @@ class T(unittest.TestCase):
         self.assertEqual(find_lead([a, w, lead(id='x', agent='codex', startedAt=9)], 'lead')['id'], 'a')
 
 
+    def test_finds_the_lead_by_label_when_others_share_its_folder(self):
+        top = lead(id='t', label='POS TOP', startedAt=1)
+        other = lead(id='o', startedAt=9)  # a newer parentless session in the same folder
+        self.assertEqual(find_lead([top, other], 'lead')['id'], 'o', 'by folder the newest wins')
+        self.assertEqual(find_lead([top, other], 'lead', 'POS TOP')['id'], 't')
+        self.assertIsNone(find_lead([other], 'lead', 'POS TOP'))
+
+
 if __name__ == '__main__':
     unittest.main()

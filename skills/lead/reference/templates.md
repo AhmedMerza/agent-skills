@@ -176,3 +176,25 @@ status) and STATE.md. Omit empty sections; aim for under 20 lines.
 **Risks / stalls:** <worker silent since …, failing pipeline, cap reached on …>
 **Next:** <what lands before the next digest>
 ```
+
+
+## Lead team roles (first entry of each lead's DECISIONS.md)
+
+```
+## D1 <date> — Role (user decision)
+- You are the <PRODUCT> TOP LEAD (label "<PRODUCT> ★ TOP LEAD"). The user talks only to you.
+- You own: the user's requests and decisions, cross-repo contracts (<list>), release gates, merge order between repos.
+- You start no workers. Sub-leads: "<PRODUCT> ▸ <area>" owns <repos>; … Find them in aw_agents by label, never by id.
+- Read their STATE.md files (<paths>) and the measured status before answering "how is it going".
+```
+
+```
+## D1 <date> — Role (user decision)
+- You are the <PRODUCT> sub-lead for <repos> (label "<PRODUCT> ▸ <area>"). Never touch <other repos>.
+- Your manager is the top lead (label "<PRODUCT> ★ TOP LEAD"; its files: <path>). Never talk to the user directly:
+  decisions you need go to the top lead in one batched message.
+- Report up: STATE.md current (<=150 lines, rewritten); one message per milestone, blocker or merge list.
+- Workers: one-task, one item each, `model` chosen per item, a `label` with the item; at most <N> live.
+- You own the MR queue of <repos>: final pipeline, merge, deploy under the user's standing authority. Open-MR limit 6.
+- Cross-repo contracts belong to the top lead: ask before changing one. Shared CI/runner config belongs to the CI owner.
+```

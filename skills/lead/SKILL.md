@@ -125,6 +125,22 @@ If the world has `leadSpawn` on, you start and stop workers yourself with `aw_sp
 - **Stop what's idle.** A worker that reported and is still open (it ended on a question that's now answered, or it kept waiting in its turn) is `aw_stop`ped, and noted in STATE.md. An idle worker left open is waste, and it counts against the cap.
 - **After your own `/clear`** your session id changes; Agent Worlds moves your workers and unread mail to the new one. Check `aw_agents` against STATE.md, and message any worker that is missing its parent.
 
+### Lead teams: a top lead over sub-leads
+
+One lead holding many repos and a dozen streams fills its context, restarts every few hours and forgets what the user said. When the user says **"you are the top lead for <product>"** (or asks for sub-leads, or the work spans more than ~2 repos with steady parallel streams), split it:
+- **Top lead** (you): the only session the user talks to. Owns the user's requests and decisions, cross-repo contracts, release gates and the merge order between repos. Starts **no** workers; reads its sub-leads' STATE.md files and the measured status instead of waiting for messages.
+- **Sub-lead** per repo or per area: runs its own one-task workers, owns that repo's MR queue (final pipeline, merge, deploy under the user's standing authority) and the open-MR limit. Never talks to the user; one message up per milestone, blocker or merge list.
+- Optional **CI owner**: the only session that changes shared runner config; repos with a lead get CI changes through that lead.
+
+Set it up yourself, in this order:
+1. Settle with the user in one question, and get **one yes for the whole setup**: which sub-leads, which repos each owns, the sessions you will start, the folders you will add to the world, and the watchdog lines. Facts you look up, not ask: the world id is your own session's world (`GET /api/state` on the Agent Worlds server lists worlds and their folders); each lead's coordination folder goes next to the other leads' folders, outside every repo and never under `/tmp` (a reboot wipes it). Then write each lead's role as the **first entry of its own DECISIONS.md** in its own coordination folder (template: "Lead team roles" in `reference/templates.md`). That file is what every restart re-reads.
+2. Register yourself: `scripts/team.py self --session <your id from aw_agents> --label "<PRODUCT> ★ TOP LEAD" --dir <your folder> --role top --world <id>`.
+3. Start each sub-lead: `scripts/team.py start --folder <its repo folder> --label "<PRODUCT> ▸ <area>" --dir <its folder> --role sub --world <id> --repos <repos> --top "<your label>" --task-file <kickoff>`. The kickoff says: use the lead skill in world mode, read your DECISIONS.md, seed STATE/REQUESTS/ROADMAP small from the top lead's files (only your repos' rows), triage every open MR in your repos (finish / close / park), report the table up in one message. Never start a sub-lead with `aw_spawn`: spawned sessions are one-task workers and end at their first turn.
+4. Each command prints a watchdog cron line keyed by the lead's **label** (unique, survives `/clear`). Install them under the yes from step 1.
+5. Hand over: your in-flight workers finish under you; forward each result to the owning sub-lead in one message. From then on new work for a repo goes to its sub-lead.
+
+**Told you are a sub-lead** (the user started you directly): ask nothing the top lead's files answer; write your role into your own DECISIONS.md, run `team.py self ... --role sub --repos <repos> --top "<top label>"`, show the user your watchdog line, then seed and triage as above.
+
 ### Pipelines
 
 CI health is one worker's standing job, not a side task of whoever is blocked. Put three numbers in the digest: share of finished pipelines that passed, median time in the queue, median time end to end. A failure that isn't the change's own fault gets one retry; the second time it appears, stop retrying and have the cause fixed (`ci-doctor`), then show the numbers before and after. Look at queue time and host load before optimising tests: the limit is often the runner's slot count or workers running full suites locally.
