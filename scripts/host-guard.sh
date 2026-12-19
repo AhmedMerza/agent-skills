@@ -4,13 +4,13 @@
 #  * 5-min load > HIGH (100), staged: 2 consecutive runs -> stage 1: stop granting NEW heavy slots (touch
 #    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd consecutive run, stage 1 in place ->
 #    stage 2: PAUSE extra non-protected GitLab MR runners (name has "mr", access_level not_protected, never
-#    protected/release) in descending id order, but NEVER the last active MR runner of any project it serves
-#    (every MR/final pipeline keeps flowing). Writes HOST-LOAD-ALERT + desktop alert, lists dev servers
+#    protected/release) in descending id order, but NEVER the runners in HOST_GUARD_KEEP (comma-separated ids,
+#    default "3,13": the flutter-pos and pos-ops-native MR runners; project assignment is not tag eligibility). Writes HOST-LOAD-ALERT + desktop alert, lists dev servers
 #    (vite/node/next/artisan serve) older than 24 h (report only)
 #  * load < LOW (60) on 2 consecutive runs: resume exactly the runners this script paused (state.json) and
 #    remove the heavy PAUSE file
 # Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
-# Env overrides (tests): HOST_GUARD_{HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB}, HEAVY_DIR; GITLAB_HOST for glab
+# Env overrides (tests): HOST_GUARD_{HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP}, HEAVY_DIR; GITLAB_HOST for glab
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
 # Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
@@ -30,6 +30,7 @@ exec python3 -I - "$@" <<'PY'
 import os, sys, json, time, subprocess, re
 sd = os.environ['SD']
 HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60))
+KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '3,13').split(',') if x.strip()}
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
 logp = os.path.join(sd, 'guard.log'); stp = os.path.join(sd, 'state.json')
@@ -103,34 +104,22 @@ if st['hi'] >= 2:
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
 if st['hi'] >= 3 and st['heavy_paused']:
-    # stage 2: pause extra MR runners, never the last active MR runner of any project
+    # stage 2: pause extra MR runners, never the KEEP runners (project assignment != job tag eligibility)
     rs = runners()
-    newly = []; kept = {}
+    newly = []
     if rs is not None:
-        mr = [r for r in rs if is_mr(r)]
-        projs = lambda r: [pr['id'] for pr in r.get('projects') or []] or ['*']
-        active = {}
-        for r in mr:
-            if not r.get('paused'):
-                for pid in projs(r): active[pid] = active.get(pid, 0) + 1
-        for r in sorted(mr, key=lambda r: -r['id']):
-            if r.get('paused') or r['id'] in st['paused']: continue
-            last = [pid for pid in projs(r) if active[pid] <= 1]
-            if last:
-                for pid in last: kept.setdefault(pid, []).append(r['id'])
-                continue
+        for r in sorted((r for r in rs if is_mr(r)), key=lambda r: -r['id']):
+            if r['id'] in KEEP or r.get('paused') or r['id'] in st['paused']: continue
             p = sh([GLAB, 'api', '-X', 'PUT', f'runners/{r["id"]}', '-f', 'paused=true'])
-            if p.returncode == 0:
-                newly.append(r['id']); st['paused'].append(r['id'])
-                for pid in projs(r): active[pid] -= 1
+            if p.returncode == 0: newly.append(r['id']); st['paused'].append(r['id'])
             else: log(f'  pause {r["id"]} failed: {p.stderr.strip()[:100]}')
-    kept_s = '; '.join(f'project {pid}: kept runner {ids}' for pid, ids in sorted(kept.items(), key=str)) or 'none needed'
+    kept_s = ', '.join(map(str, sorted(KEEP))) or 'none'
     if newly:
         od = old_dev()
         extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
-        alert(f'5-min load {load} > {HIGH:g} 3 runs: paused extra MR runners {newly}; last MR runner kept per project ({kept_s}) (resume automatically when load < {LOW:g} twice). Nothing killed{extra}')
+        alert(f'5-min load {load} > {HIGH:g} 3 runs: paused extra MR runners {newly}; kept runners: {kept_s} (HOST_GUARD_KEEP) (resume automatically when load < {LOW:g} twice). Nothing killed{extra}')
     elif st['hi'] == 3:
-        alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; kept: {kept_s})')
+        alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; kept runners: {kept_s} (HOST_GUARD_KEEP))')
 elif st['lo'] >= 2 and (st['paused'] or st['heavy_paused']):
     left = []
     for i in st['paused']:
