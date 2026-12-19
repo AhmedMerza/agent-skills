@@ -7,8 +7,8 @@
 #    protected/release) in descending id order, but NEVER the runners in HOST_GUARD_KEEP (comma-separated ids,
 #    default "3,13": the flutter-pos and pos-ops-native MR runners; project assignment is not tag eligibility). Writes HOST-LOAD-ALERT + desktop alert, lists dev servers
 #    (vite/node/next/artisan serve) older than 24 h (report only)
-#  * load < LOW (60) on 2 consecutive runs: resume exactly the runners this script paused (state.json) and
-#    remove the heavy PAUSE file
+#  * load < LOW (60) on 2 consecutive runs: resume the runners this script paused (state.json) ONE PER RUN (reverse
+#    order of pausing, so the CI backlog does not flood in); remove the heavy PAUSE file when the list is empty
 #  * disk: free space on DISK_MOUNT (/) < HOST_GUARD_DISK_MIN_GB (30) on the FIRST run -> same stage 1 + stage 2 as high load
 #    (disk fills in minutes), ALERT line in the log. Resume needs load low AND disk free > MIN + 10 GB. Never deletes files.
 # Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
@@ -132,17 +132,23 @@ if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
     elif st['hi'] == 3 and not st['disk_low']:
         alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; kept runners: {kept_s} (HOST_GUARD_KEEP))')
 elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['heavy_paused']):
-    left = []
-    for i in st['paused']:
+    # staggered: ONE runner per run (reverse order of pausing), so the queued backlog does not flood in at once;
+    # heavy PAUSE stays until the list is empty. A load spike (lo resets to 0) stops further resumes.
+    done = []
+    if st['paused']:
+        i = st['paused'][-1]
         p = sh([GLAB, 'api', '-X', 'PUT', f'runners/{i}', '-f', 'paused=false'])
-        if p.returncode: left.append(i); log(f'  resume {i} failed: {p.stderr.strip()[:100]}')
-    done = [i for i in st['paused'] if i not in left]
-    st['paused'] = left
-    try: os.remove(HEAVY_PAUSE)
-    except FileNotFoundError: pass
-    except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
-    was = st['heavy_paused']; st['heavy_paused'] = False
-    if done or was: alert(f'load {load} < {LOW:g} twice: resumed MR runners {done} and heavy slots')
+        if p.returncode: log(f'  resume {i} failed: {p.stderr.strip()[:100]}')
+        else:
+            st['paused'].pop(); done.append(i)
+            log(f'  resumed runner {i} ({len(st["paused"])} still paused)')
+    was = False
+    if not st['paused']:
+        try: os.remove(HEAVY_PAUSE)
+        except FileNotFoundError: pass
+        except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
+        was = st['heavy_paused']; st['heavy_paused'] = False
+    if done or was: alert(f'load {load} < {LOW:g} twice: resumed MR runner(s) {done}; ' + (f'still paused {st["paused"]}' if st['paused'] else 'all runners and heavy slots resumed'))
 if load > HIGH or st['disk_low']:
     od = old_dev()
     log(f'  dev servers >24h (report only): ' + (', '.join(f'pid={p["pid"]}/{p["age"]//86400}d/{p["cpu"]:.0f}%/{p["cwd"]}' for p in od[:10]) or 'none'))

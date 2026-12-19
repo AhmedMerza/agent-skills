@@ -51,10 +51,20 @@ guard 150                       # hi=3: stage 2 pauses everything except the kee
 [ ! -e "$t/paused.3" ] && [ ! -e "$t/paused.13" ] || fail "keep-list runner 3/13 was paused"
 grep -q "kept runners: 3, 13 (HOST_GUARD_KEEP)" "$t/alert" || fail "alert lacks kept runners: $(tail -2 "$t/alert")"
 : > "$FAKE_PUTS"
-guard 10; guard 10              # lo twice: resume
-[ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "resume PUTs wrong: $(puts)"
+guard 10; guard 10              # lo twice: resume ONE runner (last paused = 4), rest stay paused, PAUSE kept
+[ "$(puts)" = "PUT runners/4 " ] || fail "staggered resume #1 wrong: $(puts)"
+[ -e "$t/heavy/PAUSE" ] && [ -e "$t/paused.9" ] && [ -e "$t/paused.5" ] && [ ! -e "$t/paused.4" ] || fail "state after resume #1"
+guard 150                       # spike mid-resume: lo resets, nothing more resumed
+guard 10                        # lo=1 only
+[ "$(puts)" = "PUT runners/4 " ] || fail "resume after spike / at lo=1: $(puts)"
+guard 10                        # lo=2: next one (5)
+[ "$(puts)" = "PUT runners/4 PUT runners/5 " ] || fail "staggered resume #2 wrong: $(puts)"
+[ -e "$t/heavy/PAUSE" ] || fail "PAUSE removed while runner 9 still paused"
+guard 10                        # last one (9): list empty -> PAUSE removed
+[ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "staggered resume #3 wrong: $(puts)"
 ls "$t"/paused.* >/dev/null 2>&1 && fail "runners still paused"
 [ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE not removed"
+grep -q "resumed runner 9 (0 still paused)" "$t/state/guard.log" || fail "no per-runner resume log line"
 grep -q "runners?per_page" "$FAKE_LOG" || fail "fake glab never saw the runner list call (guard not using it)"
 
 # --- disk trigger: first run below threshold pauses (stage 1 + 2); 30..40 GB stays paused; >40 resumes; load-high+disk-ok unchanged
@@ -68,7 +78,7 @@ grep -q "ALERT: disk free 20.0 GB < 30" "$t/state/guard.log" || fail "no disk AL
 HOST_GUARD_DISK_FREE_GB=35 guard 10; HOST_GUARD_DISK_FREE_GB=35 guard 10
 [ -e "$t/heavy/PAUSE" ] && [ -e "$t/paused.4" ] || fail "disk 35 (hysteresis band) resumed"
 [ ! -s "$FAKE_PUTS" ] || fail "disk 35: unexpected PUTs: $(puts)"
-HOST_GUARD_DISK_FREE_GB=45 guard 10
+HOST_GUARD_DISK_FREE_GB=45 guard 10; HOST_GUARD_DISK_FREE_GB=45 guard 10; HOST_GUARD_DISK_FREE_GB=45 guard 10
 [ ! -e "$t/heavy/PAUSE" ] || fail "disk 45: PAUSE not removed"
 ls "$t"/paused.* >/dev/null 2>&1 && fail "disk 45: runners still paused"
 rm -rf "$t/state" "$t/heavy"; : > "$FAKE_PUTS"
