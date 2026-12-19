@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Keeps a world-mode lead alive from outside Claude. Run it from cron every 5 minutes.
 
-  */5 * * * * python3 <this file> --repo <lead repo name> --dir <coordination folder>
+  */5 * * * * python3 <this file> --label <lead's label> --dir <coordination folder>
+  (or --repo <lead repo name> for a lead that is the only parentless Claude session in its folder)
 
 A lead that forgets to schedule its next wake-up, or fills its context, cannot notice by itself. This does:
   - quiet for --quiet minutes        -> types a wake-up into it; still quiet the next time -> desktop alert
@@ -21,8 +22,9 @@ UNSEEN = 120                       # seconds a known lead may stay 'starting' af
 FRESH = 30 * 60                    # STATE.md must have been written this recently before a /clear
 
 
-def find_lead(sessions, repo):
-    own = [s for s in sessions if s['repoName'] == repo and s['agent'] == 'claude' and not s.get('parent')]
+def find_lead(sessions, repo, label=None):
+    """The lead by its label (unique, kept across /clear) or, without one, by its folder's name."""
+    own = [s for s in sessions if (s.get('label') == label if label else s['repoName'] == repo) and s['agent'] == 'claude' and not s.get('parent')]
     return max(own, key=lambda s: s['startedAt'], default=None)
 
 
@@ -121,12 +123,12 @@ def alert(text):
         pass
 
 
-def restart(server, s, folder, repo):
+def restart(server, s, folder, repo, label=None):
     (folder / 'RESTART').unlink()  # first: a second run must never clear the fresh session
     server.type(s, '/clear')
     for _ in range(15):
         time.sleep(2)
-        new = find_lead(server.sessions(), repo)
+        new = find_lead(server.sessions(), repo, label)
         if new and new['id'] != s['id'] and new['state'] != 'starting':
             time.sleep(3)
             server.type(new, f'{TAG}you were restarted on purpose. Use the lead skill in world mode. Read {folder}/STATE.md, REQUESTS.md, DECISIONS.md and ROADMAP.md in full, then aw_agents and aw_inbox, schedule your next wake-up, and carry on.')
@@ -140,7 +142,9 @@ def mtime(p):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument('--repo', required=True, help="the lead's repo name, as Agent Worlds shows it")
+    who = a.add_mutually_exclusive_group(required=True)
+    who.add_argument('--repo', help="the lead's repo name, as Agent Worlds shows it")
+    who.add_argument('--label', help="the lead's label in Agent Worlds (set it with team.py); needed when other sessions share its folder")
     a.add_argument('--dir', required=True, type=Path, help='coordination folder with STATE.md')
     a.add_argument('--quiet', type=int, default=45, help='minutes')
     a.add_argument('--max-tokens', type=int, default=300_000)
@@ -164,7 +168,7 @@ def main():
         mem.pop('down', None)
         end = time.time() + WATCH
         while True:
-            s = find_lead(server.sessions(), o.repo)
+            s = find_lead(server.sessions(), o.repo, o.label)
             acts, mem = decide(s, time.time(), mem, o.quiet * 60, o.max_tokens, mtime(o.dir / 'RESTART'), mtime(o.dir / 'STATE.md'))
             if acts or o.dry_run or not (o.dir / 'RESTART').exists() or time.time() >= end:
                 break
@@ -179,7 +183,7 @@ def main():
         try:
             if kind == 'type':
                 server.type(s, TAG + text)
-            elif kind == 'restart' and not restart(server, s, o.dir, o.repo):
+            elif kind == 'restart' and not restart(server, s, o.dir, o.repo, o.label):
                 kind, text = 'alert', 'The lead was cleared but did not come back. Open its terminal.'
         except OSError as e:
             kind, text = 'alert', f'Could not reach the lead: {e}'
