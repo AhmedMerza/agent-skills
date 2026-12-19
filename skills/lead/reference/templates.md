@@ -86,20 +86,23 @@ STANDING AUTHORITY (no need to ask anyone):
 - claim the issue you are given, branch, commit, push your feature branch, open the MR
 - run /ship-check and /mr-review on your MR and fix what they find
 - reply to review threads on your own MR
-NEEDS THE USER'S YES (send it to the manager as a question, then take your next queue item — don't wait):
+NEEDS THE USER'S YES (send it to the manager as a question, finish the parts it doesn't block, then
+  report and end your turn — don't wait):
 - merging to a protected branch; deploys; production data; anything posted outside the team
 - a product call DECISIONS.md does not answer
 NEVER: force-push, push to the main branch, edit another worker's area.
 
-QUEUE: <item 1: issue #, done-criteria> then <item 2> then <item 3>. Start item 1 now; when its MR
-  passes the gates, go straight on to the next and report.
+ITEM: <issue #, done-criteria>. Start now. When its MR passes the gates, send the report below and
+  END YOUR TURN: Agent Worlds delivers your report and closes this session; the manager starts a new
+  worker for the next item. Never wait inside your turn (no sleep loops, no polling aw_inbox). If you
+  are blocked on a question, send it to the manager and end your turn; the answer arrives as mail.
 
 REPORT (one aw_send per finished item, exactly this):
 - issue / MR:
 - gates run (ship-check, mr-review, UI audits, fresh review) and verdicts:
 - checks run (command, result):
 - needs the user (with your recommendation):
-- starting next: <item> | queue empty
+- branch and anything left for whoever picks this MR up next:
 ```
 
 ## REQUESTS.md (update in the same turn as the user's message)
