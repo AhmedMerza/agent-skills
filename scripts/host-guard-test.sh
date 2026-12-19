@@ -2,8 +2,18 @@
 # host-guard-test — staged load guard against a fake glab, temp state dir. No network, no real GitLab.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
+guard_sh="${HOST_GUARD_SCRIPT:-$root/scripts/host-guard.sh}"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# FAIL CLOSED: a guard that does not honor the fake glab would hit the real GitLab with a simulated high load.
+# Nothing below may run unless the script is proven fake-aware. Fake glab is first on PATH, GITLAB_HOST is invalid.
+export GITLAB_HOST=invalid.localhost
+mkdir -p "$t/bin"
+abort() { echo "ABORT: $* — not running any simulated load (would risk the real GitLab)" >&2; exit 3; }
+grep -q 'HOST_GUARD_GLAB' "$guard_sh" || abort "$guard_sh does not honor HOST_GUARD_GLAB"
+pf=$(HOST_GUARD_STATE_DIR="$t/pf" HOST_GUARD_LOAD=10 HOST_GUARD_NOTIFY=0 HEAVY_DIR="$t/pf-heavy" \
+     HOST_GUARD_ALERT_FILE="$t/pf-alert" PATH="$t/bin:$PATH" "$guard_sh" 2>&1 >/dev/null); pf_rc=$?
+[ "$pf_rc" = 2 ] || abort "$guard_sh did not refuse test mode without HOST_GUARD_GLAB (exit $pf_rc)"
 # Runners (all MR, not_protected, "xeroz mr" in name): 3,4 serve project 100; 5 serves 100 and 200; 9 serves 200 only (5 must end up kept).
 cat > "$t/glab" <<'G'
 #!/usr/bin/env bash
@@ -22,10 +32,10 @@ case "$1" in
   runners/9) mk 9 '{"id":200}' ;;
 esac
 G
-chmod +x "$t/glab"
-export FAKE_DIR="$t" FAKE_LOG="$t/glab.log" FAKE_PUTS="$t/puts.log"; : > "$FAKE_PUTS"
+chmod +x "$t/glab"; cp "$t/glab" "$t/bin/glab"
+export PATH="$t/bin:$PATH" FAKE_DIR="$t" FAKE_LOG="$t/glab.log" FAKE_PUTS="$t/puts.log"; : > "$FAKE_PUTS"
 export HOST_GUARD_GLAB="$t/glab" HOST_GUARD_STATE_DIR="$t/state" HEAVY_DIR="$t/heavy" HOST_GUARD_ALERT_FILE="$t/alert" HOST_GUARD_NOTIFY=0
-guard() { HOST_GUARD_LOAD=$1 "$root/scripts/host-guard.sh" >/dev/null 2>&1; }
+guard() { HOST_GUARD_LOAD=$1 "$guard_sh" >/dev/null 2>&1; }
 puts() { sort "$FAKE_PUTS" | tr '\n' ' '; }
 
 guard 150                       # hi=1: nothing
@@ -42,4 +52,5 @@ guard 10; guard 10              # lo twice: resume
 [ "$(puts)" = "PUT runners/3 PUT runners/4 PUT runners/9 " ] || fail "resume PUTs wrong: $(puts)"
 ls "$t"/paused.* >/dev/null 2>&1 && fail "runners still paused"
 [ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE not removed"
+grep -q "runners?per_page" "$FAKE_LOG" || fail "fake glab never saw the runner list call (guard not using it)"
 echo "host-guard-test: PASS"

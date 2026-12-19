@@ -13,6 +13,10 @@
 # Env overrides (tests): HOST_GUARD_{HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB}, HEAVY_DIR; GITLAB_HOST for glab
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
+# Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
+if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}" ] && [ -z "${HOST_GUARD_GLAB:-}" ]; then
+  echo "host-guard: refusing test mode (HOST_GUARD_STATE_DIR/HOST_GUARD_LOAD set) without HOST_GUARD_GLAB" >&2; exit 2
+fi
 mkdir -p "$SD"
 [ -e "$SD/DISABLED" ] && exit 0
 exec 9>"$SD/lock"
@@ -20,7 +24,8 @@ flock -n 9 || exit 0
 export SD
 # glab host: set GITLAB_HOST in the crontab line (cron has no repo to infer it from)
 [ -n "${GITLAB_HOST:-}" ] && export GITLAB_HOST
-export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+# caller PATH stays first (tests put a fake glab there); cron's minimal PATH gets the rest appended
+export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 exec python3 -I - "$@" <<'PY'
 import os, sys, json, time, subprocess, re
 sd = os.environ['SD']
