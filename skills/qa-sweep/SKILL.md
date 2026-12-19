@@ -67,6 +67,7 @@ Per page: does it render, and then —
 - **Forms** — submit empty, submit invalid, submit a valid edge case. Check the error is *shown to the user*, not just logged. Confirm the success path actually persists.
 - **States** — empty, loading, error, and overflow (long strings, many rows). Empty states are the most commonly unbuilt.
 - **Navigation** — every route in, every route out, plus browser back.
+- **Change of mind** — fill the flow (cart with items, half-done form), then go back and change every earlier choice: branch, channel or delivery app, customer, order type, date. A selector that is disabled, hidden or refuses ("clear the cart first") is **Major**, or **Blocker** when the only way out loses the work. A change that silently drops items or keeps stale prices or tax is **Major**. The only acceptable lock is an irreversible external fact (payment captured, already sent), shown with a reason in words and a route out.
 - **Console** — re-check after interactions, not just on load.
 - **Locale** — this app ships `en` and `ar`. Switch locale and re-check the page: untranslated keys, and layout that breaks under RTL.
 - **Responsive** — measure, don't eyeball. See below.
