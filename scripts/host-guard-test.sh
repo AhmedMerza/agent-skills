@@ -65,16 +65,16 @@ guard 150                       # hi=3: stage 2 pauses everything except the kee
 [ ! -e "$t/paused.3" ] && [ ! -e "$t/paused.13" ] || fail "keep-list runner 3/13 was paused"
 grep -q "kept: last runner of each tag lane" "$t/alert" || fail "alert lacks kept note: $(tail -2 "$t/alert")"
 : > "$FAKE_PUTS"
-guard 10; guard 10              # lo twice: resume ONE runner (last paused = 4), rest stay paused, PAUSE kept
+guard 10; guard 10              # lo twice: resume ONE runner (last paused = 4), rest stay paused; heavy PAUSE released on its own (load<70)
 [ "$(puts)" = "PUT runners/4 " ] || fail "staggered resume #1 wrong: $(puts)"
-[ -e "$t/heavy/PAUSE" ] && [ -e "$t/paused.9" ] && [ -e "$t/paused.5" ] && [ ! -e "$t/paused.4" ] || fail "state after resume #1"
+[ ! -e "$t/heavy/PAUSE" ] && [ -e "$t/paused.9" ] && [ -e "$t/paused.5" ] && [ ! -e "$t/paused.4" ] || fail "state after resume #1"
 guard 150                       # spike mid-resume: lo resets, nothing more resumed
 guard 10                        # lo=1 only
 [ "$(puts)" = "PUT runners/4 " ] || fail "resume after spike / at lo=1: $(puts)"
 guard 10                        # lo=2: next one (5)
 [ "$(puts)" = "PUT runners/4 PUT runners/5 " ] || fail "staggered resume #2 wrong: $(puts)"
-[ -e "$t/heavy/PAUSE" ] || fail "PAUSE removed while runner 9 still paused"
-guard 10                        # last one (9): list empty -> PAUSE removed
+[ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE back while runner 9 still paused"
+guard 10                        # last one (9): list empty
 [ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "staggered resume #3 wrong: $(puts)"
 ls "$t"/paused.* >/dev/null 2>&1 && fail "runners still paused"
 [ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE not removed"
@@ -111,4 +111,17 @@ guard 150; guard 150; guard 150
 [ ! -s "$FAKE_PUTS" ] || fail "incident: paused a last-of-lane runner: $(puts)"
 ls "$t"/paused.* >/dev/null 2>&1 && fail "incident: a runner got paused"
 grep -q "no extra MR runners to pause" "$t/state/guard.log" || fail "incident: no 'no extra MR runners to pause' line"
+# --- heavy PAUSE has its own release (load < 70 twice), independent of the paused-runner list
+rm -rf "$t/state" "$t/heavy" "$t/alert" "$t"/paused.*; : > "$FAKE_PUTS"; unset FAKE_SET
+guard 150; guard 150; guard 150  # spike: PAUSE + runners 4,5,9 paused
+: > "$FAKE_PUTS"
+guard 65                         # hlo=1 only
+[ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed after one run at 65"
+guard 65                         # hlo=2: PAUSE goes, runners stay
+[ ! -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE kept after two runs at 65"
+[ -e "$t/paused.4" ] && [ -e "$t/paused.5" ] && [ -e "$t/paused.9" ] || fail "heavy: runners resumed at load 65"
+[ ! -s "$FAKE_PUTS" ] || fail "heavy: runner PUT at load 65: $(puts)"
+rm -rf "$t/state" "$t/heavy"; guard 150; guard 150; guard 65
+HOST_GUARD_DISK_FREE_GB=20 guard 65; HOST_GUARD_DISK_FREE_GB=20 guard 65
+[ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed while disk low"
 echo "host-guard-test: PASS"
