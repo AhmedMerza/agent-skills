@@ -56,34 +56,35 @@ is_cfg() { mkcfg "$@" > "$t/want.toml" || fail "mkcfg"; cmp -s "$CFG" "$t/want.t
 showdiff() { diff "$t/want.toml" "$CFG" | head -6 | tr '\n' ' '; }
 reset; mkcfg > "$t/orig.toml"
 
-# (a) stage 2 lowers exactly 13 6->2, 4 6->3, 6 8->4; nothing else in the file changes; backup of the original
+# (a) stage 2 lowers exactly 13 6->2, 4 6->3 (#6 untouched by default); nothing else in the file changes; backup of the original
 guard 150                       # hi=1: nothing
 [ ! -e "$t/heavy/PAUSE" ] || fail "PAUSE at hi=1"
 guard 150                       # hi=2: stage 1 only
 [ -e "$t/heavy/PAUSE" ] || fail "no PAUSE at hi=2"
 cmp -s "$CFG" "$t/orig.toml" || fail "config changed at hi=2"
 guard 150                       # hi=3: stage 2
-is_cfg 13=2 4=3 6=4 || fail "(a) limits after 3 high runs: $(showdiff)"
+is_cfg 13=2 4=3 || fail "(a) limits after 3 high runs: $(showdiff)"
 [ "$(stat -c %a "$CFG")" = 640 ] || fail "(a) config mode not kept: $(stat -c %a "$CFG")"
 bak=$(ls "$t"/state/config.toml.bak-* 2>/dev/null | head -1)
 [ -n "$bak" ] && cmp -s "$bak" "$t/orig.toml" || fail "(a) no backup identical to the original"
+[ "$(stat -c %a "$bak")" = 600 ] || fail "(a) backup mode $(stat -c %a "$bak"), want 600 (holds runner tokens)"
 [ ! -s "$FAKE_PUTS" ] || fail "(a) a runner was paused through glab: $(cat "$FAKE_PUTS")"
-grep -q "runner 13 limit 6 -> 2" "$t/state/guard.log" && grep -q "runner 6 limit 8 -> 4" "$t/state/guard.log" || fail "(a) no per-runner change log"
-grep -q "lowered runner limits #13 6->2, #4 6->3, #6 8->4" "$t/alert" || fail "(a) alert: $(tail -1 "$t/alert")"
+grep -q "runner 13 limit 6 -> 2" "$t/state/guard.log" && grep -q "runner 4 limit 6 -> 3" "$t/state/guard.log" || fail "(a) no per-runner change log"
+grep -q "lowered runner limits #13 6->2, #4 6->3" "$t/alert" || fail "(a) alert: $(tail -1 "$t/alert")"
 ls "$t"/.config.toml.* >/dev/null 2>&1 && fail "(a) temp file left behind"
 # (b) 4th high run: also 3 2->1, 5 2->1
 guard 150
-is_cfg 13=2 4=3 6=4 3=1 5=1 || fail "(b) limits after 4th high run: $(showdiff)"
+is_cfg 13=2 4=3 3=1 5=1 || fail "(b) limits after 4th high run: $(showdiff)"
+grep -q "^  limit = 8$" "$CFG" && ! grep -q "runner 6 limit" "$t/state/guard.log" || fail "(b) runner 6 (limit 8) touched by default targets"
 [ "$(ls "$t"/state/config.toml.bak-* | wc -l)" = 1 ] || fail "(b) more than one backup in one episode"
-# (e) staggered restore at load < 60 twice: one runner per run, reverse order (5,3,6,4,13), then byte-identical
+# (e) staggered restore at load < 60 twice: one runner per run, reverse order (5,3,4,13), then byte-identical
 guard 10                        # lo=1: nothing
-is_cfg 13=2 4=3 6=4 3=1 5=1 || fail "(e) restored at lo=1"
-guard 10; is_cfg 13=2 4=3 6=4 3=1 || fail "(e) restore #1 (5): $(showdiff)"
+is_cfg 13=2 4=3 3=1 5=1 || fail "(e) restored at lo=1"
+guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restore #1 (5): $(showdiff)"
 guard 150                       # spike mid-restore: lo resets
-guard 10; is_cfg 13=2 4=3 6=4 3=1 || fail "(e) restored after spike at lo=1"
-guard 10; is_cfg 13=2 4=3 6=4 || fail "(e) restore #2 (3): $(showdiff)"
-guard 10; is_cfg 13=2 4=3 || fail "(e) restore #3 (6): $(showdiff)"
-guard 10; is_cfg 13=2 || fail "(e) restore #4 (4): $(showdiff)"
+guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restored after spike at lo=1"
+guard 10; is_cfg 13=2 4=3 || fail "(e) restore #2 (3): $(showdiff)"
+guard 10; is_cfg 13=2 || fail "(e) restore #3 (4): $(showdiff)"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) not byte-identical to the original after the last restore"
 grep -q '"limits": {}' "$t/state/state.json" && ! grep -q cfg_sha "$t/state/state.json" || fail "(e) state not cleared: $(cat "$t/state/state.json")"
 [ ! -e "$t/heavy/PAUSE" ] || fail "(e) PAUSE not removed"
@@ -91,10 +92,10 @@ grep -q "all runner limits and heavy slots restored" "$t/alert" || fail "(e) no 
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) extra low run changed the file"
 # a gone runner / limit already back gets dropped without a write
 reset; guard 150; guard 150; guard 150
-mkcfg 13=2 4=3 6=8 > "$CFG"; python3 -c "import json,hashlib,sys;p=sys.argv[1];s=json.load(open(p));s['cfg_sha']=hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest();json.dump(s,open(p,'w'))" "$t/state/state.json" "$CFG"
+mkcfg 13=2 4=6 > "$CFG"; python3 -c "import json,hashlib,sys;p=sys.argv[1];s=json.load(open(p));s['cfg_sha']=hashlib.sha256(open(sys.argv[2],'rb').read()).hexdigest();json.dump(s,open(p,'w'))" "$t/state/state.json" "$CFG"
 cp "$CFG" "$t/before.toml"; guard 10; guard 10
 cmp -s "$CFG" "$t/before.toml" || fail "(e) wrote a runner whose limit was already back"
-grep -q "runner 6: gone or limit already >= 8" "$t/state/guard.log" || fail "(e) no drop log for runner 6"
+grep -q "runner 4: gone or limit already >= 6" "$t/state/guard.log" || fail "(e) no drop log for runner 4"
 
 # (c) no lane ever reaches 0: many high runs, targets of 0 for every runner
 reset
@@ -102,13 +103,13 @@ for _ in 1 2 3 4 5 6 7 8; do HOST_GUARD_LIMITS="1:0,3:0,4:0,5:0,6:0,7:0,8:0,11:0
 grep -E '^\s*limit\s*=' "$CFG" | grep -vqE '=\s*[1-9][0-9]*\s*$' && fail "(c) a limit below 1: $(grep -E '^\s*limit' "$CFG" | tr '\n' ' ')"
 is_cfg 3=1 4=1 5=1 6=1 7=1 11=1 12=1 13=1 15=1 || fail "(c) not every lane at 1: $(showdiff)"
 reset; for _ in 1 2 3 4 5 6 7 8; do guard 150; done
-is_cfg 13=2 4=3 6=4 3=1 5=1 || fail "(c) default targets after many high runs: $(showdiff)"
+is_cfg 13=2 4=3 3=1 5=1 || fail "(c) default targets after many high runs: $(showdiff)"
 reset; for _ in 1 2 3 4; do HOST_GUARD_KEEP=13,5 guard 150; done
-is_cfg 4=3 6=4 3=1 || fail "(c) HOST_GUARD_KEEP runner touched: $(showdiff)"
+is_cfg 4=3 3=1 || fail "(c) HOST_GUARD_KEEP runner touched: $(showdiff)"
 
 # (d) config changed by someone else after our write: next lowering and restore write nothing, alert once
 reset; guard 150; guard 150; guard 150
-is_cfg 13=2 4=3 6=4 || fail "(d) setup"
+is_cfg 13=2 4=3 || fail "(d) setup"
 sed -i 's/output_limit = 16384/output_limit = 4096/' "$CFG"; cp "$CFG" "$t/theirs.toml"
 guard 150                       # 4th high run would lower 3 and 5
 cmp -s "$CFG" "$t/theirs.toml" || fail "(d) lowered limits in a config changed by someone else"
@@ -130,10 +131,10 @@ cmp -s "$CFG" "$t/orig.toml" || fail "legacy resume touched config"
 reset
 HOST_GUARD_DISK_FREE_GB=20 guard 10    # load low, disk 20 < 30, first run
 [ -e "$t/heavy/PAUSE" ] || fail "disk low: no PAUSE on first run"
-is_cfg 13=2 4=3 6=4 || fail "disk low: limits wrong: $(showdiff)"
+is_cfg 13=2 4=3 || fail "disk low: limits wrong: $(showdiff)"
 grep -q "ALERT: disk free 20.0 GB < 30" "$t/state/guard.log" || fail "no disk ALERT line in log"
 HOST_GUARD_DISK_FREE_GB=35 guard 10; HOST_GUARD_DISK_FREE_GB=35 guard 10
-[ -e "$t/heavy/PAUSE" ] && is_cfg 13=2 4=3 6=4 || fail "disk 35 (hysteresis band) restored"
+[ -e "$t/heavy/PAUSE" ] && is_cfg 13=2 4=3 || fail "disk 35 (hysteresis band) restored"
 for _ in 1 2 3 4; do HOST_GUARD_DISK_FREE_GB=45 guard 10; done
 [ ! -e "$t/heavy/PAUSE" ] || fail "disk 45: PAUSE not removed"
 cmp -s "$CFG" "$t/orig.toml" || fail "disk 45: limits not restored: $(diff "$t/orig.toml" "$CFG" | head -4 | tr '\n' ' ')"
@@ -147,7 +148,7 @@ guard 65                         # hlo=1 only
 [ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed after one run at 65"
 guard 65                         # hlo=2: PAUSE goes, limits stay lowered
 [ ! -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE kept after two runs at 65"
-is_cfg 13=2 4=3 6=4 || fail "heavy: limits restored at load 65: $(showdiff)"
+is_cfg 13=2 4=3 || fail "heavy: limits restored at load 65: $(showdiff)"
 rm -rf "$t/state" "$t/heavy"; guard 150; guard 150; guard 65
 HOST_GUARD_DISK_FREE_GB=20 guard 65; HOST_GUARD_DISK_FREE_GB=20 guard 65
 [ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed while disk low"

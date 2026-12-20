@@ -5,11 +5,14 @@
 #    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd consecutive run, stage 1 in place ->
 #    stage 2: LOWER the `limit = N` of heavy runner lanes in config.toml (HOST_GUARD_CONFIG, default
 #    ~/.gitlab-runner/config.toml; gitlab-runner reloads it on change). Never pauses a runner, never raises a limit,
-#    never below 1 (no lane ever reaches 0). Targets HOST_GUARD_LIMITS (default 13:2,4:3,6:4); from the 4th
+#    never below 1 (no lane ever reaches 0). Targets HOST_GUARD_LIMITS (default 13:2,4:3); from the 4th
 #    consecutive high run also HOST_GUARD_LIMITS_HIGH (default 3:1,5:1). Ids in HOST_GUARD_KEEP (comma-separated) are
 #    never touched. Each write: hash guard (config changed by someone else since our last write -> alert, write
-#    nothing), backup to $STATE_DIR/config.toml.bak-<ts> once per episode (last 5 kept), only that runner block's
-#    limit line rewritten, temp file + fsync + os.replace. Original limits kept in state.json 'limits'.
+#    nothing), backup to $STATE_DIR/config.toml.bak-<ts> (mode 0600: it holds runner tokens) once per episode (last 5
+#    kept), only that runner block's limit line rewritten, temp file + fsync + os.replace. Original limits kept in
+#    state.json 'limits'.
+#    If gitlab-runner rewrote config.toml (e.g. token rotation) while limits are lowered, the guard alerts and stops touching it.
+#    Recover: check the file, then delete cfg_sha from state.json.
 #    Writes HOST-LOAD-ALERT + desktop alert, lists dev servers (vite/node/next/artisan serve) older than 24 h (report only)
 #  * load < LOW (60) on 2 consecutive runs: restore ONE runner per run (reverse order of lowering, so the CI backlog
 #    does not flood in) to its saved limit; remove the heavy PAUSE file when nothing is left. Runners still in a legacy
@@ -46,7 +49,7 @@ HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get
 KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '').split(',') if x.strip()}
 CFG = os.environ.get('HOST_GUARD_CONFIG') or os.path.expanduser('~/.gitlab-runner/config.toml')
 def idmap(v): return {int(k): int(n) for k, n in (x.split(':') for x in v.split(',') if x.strip())}
-TARGET = idmap(os.environ.get('HOST_GUARD_LIMITS', '13:2,4:3,6:4')); TARGET_HIGH = idmap(os.environ.get('HOST_GUARD_LIMITS_HIGH', '3:1,5:1'))
+TARGET = idmap(os.environ.get('HOST_GUARD_LIMITS', '13:2,4:3')); TARGET_HIGH = idmap(os.environ.get('HOST_GUARD_LIMITS_HIGH', '3:1,5:1'))
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
 DISK_MOUNT = os.environ.get('HOST_GUARD_DISK_MOUNT', '/'); DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
@@ -139,7 +142,10 @@ def cfg_write(lines, changes, read_sha):
     # changes {id: new}; returns True when written. Same-dir temp file, fsync, mode copied, atomic replace.
     if not st['limits']:   # first write of an episode (nothing lowered yet): back up the untouched file
         bak = os.path.join(sd, 'config.toml.bak-' + time.strftime('%Y%m%d-%H%M%S'))
-        try: shutil.copy2(CFG, bak)
+        try:   # 0600 from creation, whatever the source mode: the file holds runner tokens
+            with open(CFG, 'rb') as src, os.fdopen(os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            ss = os.stat(CFG); os.utime(bak, ns=(ss.st_atime_ns, ss.st_mtime_ns))
         except OSError as e: log(f'  backup {bak} failed: {e}; not touching {CFG}'); return False
         log(f'  backed up {CFG} -> {bak}')
         for old in sorted(glob.glob(os.path.join(sd, 'config.toml.bak-*')))[:-5]: os.remove(old)
