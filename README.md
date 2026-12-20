@@ -79,7 +79,7 @@ The pipeline above is documentation, so it does not by itself make an agent choo
 
 ## Host load protection
 
-`scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, pauses the non-protected `xeroz` MR GitLab runners when 5-min load stays above 100 and resumes exactly those below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
+`scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, pauses new heavy slots when 5-min load stays above 100, then lowers the `limit` of the heavy runner lanes in `~/.gitlab-runner/config.toml` (never below 1, never pauses a runner; hash-guarded, backed up) and restores them one per run below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
 
 ## Commands
 
