@@ -10,10 +10,12 @@
 #    (vite/node/next/artisan serve) older than 24 h (report only)
 #  * load < LOW (60) on 2 consecutive runs: resume the runners this script paused (state.json) ONE PER RUN (reverse
 #    order of pausing, so the CI backlog does not flood in); remove the heavy PAUSE file when the list is empty
+#  * heavy PAUSE has its OWN release, independent of the runner list/resume below: 5-min load < HEAVY_RESUME_LOAD (70,
+#    HOST_GUARD_HEAVY_RESUME) on 2 consecutive runs (state 'hlo') and disk not low -> remove $HEAVY_DIR/PAUSE. Runners stay paused.
 #  * disk: free space on DISK_MOUNT (/) < HOST_GUARD_DISK_MIN_GB (30) on the FIRST run -> same stage 1 + stage 2 as high load
 #    (disk fills in minutes), ALERT line in the log. Resume needs load low AND disk free > MIN + 10 GB. Never deletes files.
 # Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
-# Env overrides (tests): HOST_GUARD_{DISK_MOUNT,DISK_MIN_GB,DISK_FREE_GB (fake free GB),HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP}, HEAVY_DIR; GITLAB_HOST for glab
+# Env overrides (tests): HOST_GUARD_{HEAVY_RESUME,DISK_MOUNT,DISK_MIN_GB,DISK_FREE_GB (fake free GB),HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP}, HEAVY_DIR; GITLAB_HOST for glab
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
 # Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
@@ -32,7 +34,7 @@ export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 exec python3 -I - "$@" <<'PY'
 import os, sys, json, time, subprocess, re, shutil
 sd = os.environ['SD']
-HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60))
+HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60)); HRES = float(os.environ.get('HOST_GUARD_HEAVY_RESUME', 70))
 KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '').split(',') if x.strip()}
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
@@ -45,7 +47,7 @@ except OSError: disk = None
 if os.path.exists(logp) and os.path.getsize(logp) > 5_000_000: os.replace(logp, logp + '.1')
 try: st = json.load(open(stp))
 except Exception: st = {}
-st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False); st.setdefault('disk_low', False)
+st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('hlo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False); st.setdefault('disk_low', False)
 out = []
 def log(s): out.append(s)
 
@@ -70,6 +72,7 @@ for p in P[:15]:
 
 st['hi'] = st['hi'] + 1 if load > HIGH else 0
 st['lo'] = st['lo'] + 1 if load < LOW else 0
+st['hlo'] = st['hlo'] + 1 if load < HRES else 0
 
 # disk: trips on the first run below MIN; clears only above MIN+10 (hysteresis); in between keeps its state
 disk_new = False
@@ -107,6 +110,14 @@ def alert(msg):
     log('  ALERT: ' + msg)
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and extra MR runners (resume when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
+if st['hlo'] >= 2 and not st['disk_low'] and st['heavy_paused']:
+    # own release for the heavy pause (not tied to the paused-runner list, which drains one per run)
+    try:
+        os.remove(HEAVY_PAUSE)
+    except FileNotFoundError: pass
+    except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
+    st['heavy_paused'] = False
+    alert(f'load {load} < {HRES:g} twice: heavy slots resumed (runners still paused: {st["paused"]})')
 if st['hi'] >= 2 or st['disk_low']:
     # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
     try:
