@@ -4,8 +4,9 @@
 #  * 5-min load > HIGH (100), staged: 2 consecutive runs -> stage 1: stop granting NEW heavy slots (touch
 #    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd consecutive run, stage 1 in place ->
 #    stage 2: PAUSE extra non-protected GitLab MR runners (name has "mr", access_level not_protected, never
-#    protected/release) in descending id order, but NEVER the runners in HOST_GUARD_KEEP (comma-separated ids,
-#    default "3,13": the flutter-pos and pos-ops-native MR runners; project assignment is not tag eligibility). Writes HOST-LOAD-ALERT + desktop alert, lists dev servers
+#    protected/release) in descending id order, but NEVER the last unpaused runner of a tag lane (a lane = one
+#    runner tag set; project assignment is NOT eligibility: a runner's projects may never use its tags) and never the
+#    runners in HOST_GUARD_KEEP (optional comma-separated ids, default none). Writes HOST-LOAD-ALERT + desktop alert, lists dev servers
 #    (vite/node/next/artisan serve) older than 24 h (report only)
 #  * load < LOW (60) on 2 consecutive runs: resume the runners this script paused (state.json) ONE PER RUN (reverse
 #    order of pausing, so the CI backlog does not flood in); remove the heavy PAUSE file when the list is empty
@@ -32,7 +33,7 @@ exec python3 -I - "$@" <<'PY'
 import os, sys, json, time, subprocess, re, shutil
 sd = os.environ['SD']
 HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60))
-KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '3,13').split(',') if x.strip()}
+KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '').split(',') if x.strip()}
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
 DISK_MOUNT = os.environ.get('HOST_GUARD_DISK_MOUNT', '/'); DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
@@ -115,22 +116,26 @@ if st['hi'] >= 2 or st['disk_low']:
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
 if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
-    # stage 2: pause extra MR runners, never the KEEP runners (project assignment != job tag eligibility)
+    # stage 2: pause extra MR runners. Never the last unpaused runner of its tag lane (same tag set): a runner
+    # counts for a lane only if it has the same tags, not because it is assigned to the same project.
     rs = runners()
     newly = []
     if rs is not None:
-        for r in sorted((r for r in rs if is_mr(r)), key=lambda r: -r['id']):
+        mr = [r for r in rs if is_mr(r)]
+        lane = lambda r: frozenset(r.get('tag_list') or [])
+        for r in sorted(mr, key=lambda r: -r['id']):
             if r['id'] in KEEP or r.get('paused') or r['id'] in st['paused']: continue
+            if not any(o is not r and not o.get('paused') and lane(o) == lane(r) for o in mr): continue
             p = sh([GLAB, 'api', '-X', 'PUT', f'runners/{r["id"]}', '-f', 'paused=true'])
-            if p.returncode == 0: newly.append(r['id']); st['paused'].append(r['id'])
+            if p.returncode == 0: newly.append(r['id']); st['paused'].append(r['id']); r['paused'] = True
             else: log(f'  pause {r["id"]} failed: {p.stderr.strip()[:100]}')
-    kept_s = ', '.join(map(str, sorted(KEEP))) or 'none'
+    kept_s = ', '.join(map(str, sorted(KEEP))) or 'none'  # plus the last runner of each tag lane
     if newly:
         od = old_dev()
         extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
-        alert(f'5-min load {load} > {HIGH:g} 3 runs: paused extra MR runners {newly}; kept runners: {kept_s} (HOST_GUARD_KEEP) (resume automatically when load < {LOW:g} twice). Nothing killed{extra}')
+        alert(f'5-min load {load} > {HIGH:g} 3 runs: paused extra MR runners {newly}; kept: last runner of each tag lane + HOST_GUARD_KEEP [{kept_s}] (resume automatically when load < {LOW:g} twice). Nothing killed{extra}')
     elif st['hi'] == 3 and not st['disk_low']:
-        alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; kept runners: {kept_s} (HOST_GUARD_KEEP))')
+        alert(f'5-min load {load} > {HIGH:g} 3 runs; no extra MR runners to pause (already paused: {st["paused"]}; last-of-lane runners and HOST_GUARD_KEEP [{kept_s}] are never paused)')
 elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['heavy_paused']):
     # staggered: ONE runner per run (reverse order of pausing), so the queued backlog does not flood in at once;
     # heavy PAUSE stays until the list is empty. A load spike (lo resets to 0) stops further resumes.

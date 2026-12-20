@@ -14,8 +14,8 @@ grep -q 'HOST_GUARD_GLAB' "$guard_sh" || abort "$guard_sh does not honor HOST_GU
 pf=$(HOST_GUARD_STATE_DIR="$t/pf" HOST_GUARD_LOAD=10 HOST_GUARD_NOTIFY=0 HEAVY_DIR="$t/pf-heavy" \
      HOST_GUARD_ALERT_FILE="$t/pf-alert" PATH="$t/bin:$PATH" "$guard_sh" 2>&1 >/dev/null); pf_rc=$?
 [ "$pf_rc" = 2 ] || abort "$guard_sh did not refuse test mode without HOST_GUARD_GLAB (exit $pf_rc)"
-# Runners (all MR, not_protected, "xeroz mr" in name). Default keep list is 3,13. #4 shares project 100 with #3 but has another
-# tag (project assignment != job eligibility), so it must still be paused. 3,13 must never be PUT; 4,5,9 must be.
+# Runners (all MR, not_protected, "xeroz mr" in name). Lane rule: 3,4,5,9 share one tag set (lane A), 13 is alone in
+# lane B. Stage 2 pauses 9,5,4 (descending) and never 3 (last of lane A) or 13 (last of lane B).
 cat > "$t/glab" <<'G'
 #!/usr/bin/env bash
 # args: api [-X PUT] runners... [-f paused=..]
@@ -24,7 +24,21 @@ echo "$*" >> "$FAKE_LOG"
 if [ "$1" = -X ]; then echo "PUT ${3}" >> "$FAKE_PUTS"; echo "$*" | grep -q paused=true && touch "$FAKE_DIR/paused.${3#runners/}" || rm -f "$FAKE_DIR/paused.${3#runners/}"; echo '{}'; exit 0; fi
 mk() { # id projects
   p=false; [ -e "$FAKE_DIR/paused.$1" ] && p=true
-  echo "{\"id\":$1,\"description\":\"xeroz mr runner $1\",\"access_level\":\"not_protected\",\"tag_list\":[\"xeroz-mr-$1\"],\"paused\":$p,\"projects\":[$2]}"; }
+  tags="${3:-\"xeroz-mr-a\"}"; [ "$1" = 13 ] && tags='"xeroz-mr-native"'
+  echo "{\"id\":$1,\"description\":\"xeroz mr runner $1\",\"access_level\":\"not_protected\",\"tag_list\":[$tags],\"paused\":$p,\"projects\":[$2]}"; }
+if [ "${FAKE_SET:-}" = incident ]; then   # 2026-12-20: runner -> projects -> tags as seen live
+  case "$1" in
+    runners\?*) echo '[{"id":3},{"id":4},{"id":5},{"id":9},{"id":10},{"id":13},{"id":14}]' ;;
+    runners/3) mk 3 '{"id":148}' '"xeroz-mr-148"' ;;
+    runners/4) mk 4 '{"id":148},{"id":151}' '"xeroz-mr-151"' ;;
+    runners/5) mk 5 '{"id":148}' '"xeroz-full","xeroz-full-mr-148"' ;;
+    runners/9) mk 9 '{"id":148}' '"xeroz-shell-mr-148"' ;;   # stale/offline
+    runners/10) mk 10 '{"id":151}' '"xeroz-shell-mr-151"' ;;
+    runners/13) mk 13 '{"id":151}' '"xeroz-mr-151-native"' ;;
+    runners/14) mk 14 '{"id":151}' '"xeroz-mr-151-sqlite-burst"' ;;
+  esac
+  exit 0
+fi
 case "$1" in
   runners\?*) echo '[{"id":3},{"id":4},{"id":5},{"id":9},{"id":13}]' ;;
   runners/3) mk 3 '{"id":100}' ;;
@@ -49,7 +63,7 @@ guard 150                       # hi=2: stage 1 only
 guard 150                       # hi=3: stage 2 pauses everything except the keep list 3,13
 [ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "stage 2 PUTs wrong (want 4,5,9 only): $(puts)"
 [ ! -e "$t/paused.3" ] && [ ! -e "$t/paused.13" ] || fail "keep-list runner 3/13 was paused"
-grep -q "kept runners: 3, 13 (HOST_GUARD_KEEP)" "$t/alert" || fail "alert lacks kept runners: $(tail -2 "$t/alert")"
+grep -q "kept: last runner of each tag lane" "$t/alert" || fail "alert lacks kept note: $(tail -2 "$t/alert")"
 : > "$FAKE_PUTS"
 guard 10; guard 10              # lo twice: resume ONE runner (last paused = 4), rest stay paused, PAUSE kept
 [ "$(puts)" = "PUT runners/4 " ] || fail "staggered resume #1 wrong: $(puts)"
@@ -87,4 +101,14 @@ HOST_GUARD_DISK_FREE_GB=500 guard 150; HOST_GUARD_DISK_FREE_GB=500 guard 150
 HOST_GUARD_DISK_FREE_GB=500 guard 150
 [ "$(puts)" = "PUT runners/4 PUT runners/5 PUT runners/9 " ] || fail "load high + disk ok hi=3 wrong: $(puts)"
 grep -q "ALERT: disk" "$t/state/guard.log" && fail "disk ALERT with disk ok"
+
+# --- regression 2026-12-20: runner #4 (tag xeroz-mr-151) is also assigned to project 148, whose jobs never use that tag.
+# Per-project counting made #4 look like 148's remaining runner and paused 148's real lanes (#3, #5) and 151's native lane (#13).
+# Every runner here is alone in its tag lane, so none may be paused and the "no extra MR runners" path must run.
+rm -rf "$t/state" "$t/heavy" "$t/alert" "$t"/paused.*; : > "$FAKE_PUTS"
+export FAKE_SET=incident
+guard 150; guard 150; guard 150
+[ ! -s "$FAKE_PUTS" ] || fail "incident: paused a last-of-lane runner: $(puts)"
+ls "$t"/paused.* >/dev/null 2>&1 && fail "incident: a runner got paused"
+grep -q "no extra MR runners to pause" "$t/state/guard.log" || fail "incident: no 'no extra MR runners to pause' line"
 echo "host-guard-test: PASS"
