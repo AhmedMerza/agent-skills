@@ -135,13 +135,13 @@ def cfg_limits(lines):
         m = LIM.match(l)
         if m and int(m.group(2)) > 0: lim = (i, int(m.group(2)))
     flush(); return res
-def cfg_write(lines, changes):
+def cfg_write(lines, changes, read_sha):
     # changes {id: new}; returns True when written. Same-dir temp file, fsync, mode copied, atomic replace.
-    if not st['limits'] and not st.get('cfg_backup'):   # first write of an episode: back up the untouched file
+    if not st['limits']:   # first write of an episode (nothing lowered yet): back up the untouched file
         bak = os.path.join(sd, 'config.toml.bak-' + time.strftime('%Y%m%d-%H%M%S'))
         try: shutil.copy2(CFG, bak)
         except OSError as e: log(f'  backup {bak} failed: {e}; not touching {CFG}'); return False
-        st['cfg_backup'] = bak; log(f'  backed up {CFG} -> {bak}')
+        log(f'  backed up {CFG} -> {bak}')
         for old in sorted(glob.glob(os.path.join(sd, 'config.toml.bak-*')))[:-5]: os.remove(old)
     lm = cfg_limits(lines)
     for i, n in changes.items():
@@ -150,7 +150,11 @@ def cfg_write(lines, changes):
     fd, tmp = tempfile.mkstemp(dir=d, prefix='.config.toml.host-guard-')
     try:
         with os.fdopen(fd, 'wb') as f: f.write(b); f.flush(); os.fsync(f.fileno())
-        shutil.copymode(CFG, tmp); os.replace(tmp, CFG)
+        shutil.copymode(CFG, tmp)
+        # gitlab-runner may have rewritten the file since we read it (e.g. token rotation): never clobber that
+        if hashlib.sha256(open(CFG, 'rb').read()).hexdigest() != read_sha:
+            log(f'  {CFG} changed while we were writing; not replaced'); os.remove(tmp); return False
+        os.replace(tmp, CFG)
     except OSError as e:
         log(f'  write {CFG} failed: {e}')
         try: os.remove(tmp)
@@ -168,7 +172,7 @@ def set_limits(m):
         if i in KEEP: continue
         if i not in lm: log(f'  runner {i}: no [[runners]] block with id = {i} and a limit line; skipped'); continue
         if max(1, t) < lm[i][1]: ch[i] = max(1, t)
-    if not ch or not cfg_write(lines, ch): return []
+    if not ch or not cfg_write(lines, ch, hashlib.sha256(b).hexdigest()): return []
     for i in ch: st['limits'].setdefault(str(i), lm[i][1])
     return [(i, lm[i][1], n) for i, n in ch.items()]
 def restore_one():
@@ -179,9 +183,9 @@ def restore_one():
     k = list(st['limits'])[-1]; i, old = int(k), st['limits'][k]
     if i not in lm or lm[i][1] >= old:
         log(f'  runner {i}: gone or limit already >= {old}; dropped from the restore list without a write')
-    elif not cfg_write(lines, {i: old}): return None
+    elif not cfg_write(lines, {i: old}, hashlib.sha256(b).hexdigest()): return None
     del st['limits'][k]
-    if not st['limits']: st.pop('cfg_sha', None); st.pop('cfg_backup', None)
+    if not st['limits']: st.pop('cfg_sha', None)
     return f'{i}->{old}'
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
