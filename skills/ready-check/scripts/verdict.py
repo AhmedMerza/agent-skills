@@ -55,6 +55,7 @@ def test():
     assert judge(head)[0] == judge(head + row("daily", "ok"))[0] == 2
     assert judge(head + row("daily", "works") * 2)[0] == 2
     assert judge(head + "| J1 | clerk | short |\n")[0] == 2
+    assert judge(head + "| J1 | clerk | pay a \\| b | daily | old | works | x |\n")[1][-1] == "VERDICT: READY"
     print("ok")
 
 
@@ -63,7 +64,8 @@ if __name__ == "__main__":
         test()
         sys.exit(0)
     if len(sys.argv) != 2:
-        sys.exit("usage: verdict.py jobs.md | --test")
+        print("usage: verdict.py jobs.md | --test", file=sys.stderr)
+        sys.exit(2)
     try:
         code, lines = judge(open(sys.argv[1], encoding="utf-8").read())
     except OSError as e:
