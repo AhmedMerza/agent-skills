@@ -1,6 +1,6 @@
 ---
 name: ui-polish
-description: Visual and interaction craft for Vue 3 / Vuetify, Flutter, and Android system notifications. Use before building a screen or changing its layout to match sibling screens, components, tokens, and platform-owned surfaces; design clear action feedback, loading, success, and error states; and inspect phone, tablet, desktop, and RTL results. Also use when reviewing UI that looks generic or unfinished, or when presenting plain data as text or tables that could communicate better visually. Motion belongs to `animate`; app-wide visual identity belongs to `design`.
+description: Visual and interaction craft for Vue 3 / Vuetify, Flutter, Android system notifications and home-screen widgets (Android Glance / iOS WidgetKit). Use before building a screen or changing its layout to match sibling screens, components, tokens, and platform-owned surfaces; design clear action feedback, loading, success, and error states; and inspect phone, tablet, desktop, and RTL results. Also use when reviewing UI that looks generic or unfinished, or when presenting plain data as text or tables that could communicate better visually. Motion belongs to `animate`; app-wide visual identity belongs to `design`.
 ---
 
 # Design Engineering
@@ -282,6 +282,12 @@ Then:
    owns its card, header, expansion and motion. Read
    [Android native notifications](reference/android-notifications.md) before editing `RemoteViews`;
    verify the actual collapsed, expanded and heads-up notification on at least one target OEM device.
+10. **For home-screen widgets** (Glance, `RemoteViews`, WidgetKit), the launcher owns the size, and
+   launchers report wrong ones. Read [Android home-screen widgets](reference/android-home-widgets.md)
+   first: `SizeMode.Responsive` with your own sizes (never `Exact`), every line fitting the narrowest
+   layout in en/ar, a stale label that does not wait for background work, and the device matrix:
+   two launcher families, a foldable cover screen (the owner's phone when connected, see
+   `owner-devices.local.md`), the narrowest resize. Run `~/agent-skills/scripts/android-widget-guard.sh <repo>`; exit 1 is unfinished.
 
 ## Reference Documents
 
@@ -295,6 +301,7 @@ examples show Vue 3 / Vuetify and Flutter side by side, so read the pair that ma
 - [Bottom navigation](reference/bottom-navigation.md) — **read before any phone app shell**: floating pill by default (not the fixed bar), rail at tablet width, which of 8 styles fits the app's world
 - [UX Writing](reference/ux-writing.md) — button labels, error messages, empty states, terminology
 - [Anti-Patterns](reference/anti-patterns.md) — AI slop detection, generic patterns to avoid, missing elements checklist
+- [Android home-screen widgets](reference/android-home-widgets.md) — launcher-owned size (never `SizeMode.Exact`), text at the narrowest layout, stale label without background work, and the device matrix (two launcher families, a foldable cover screen, the owner's own phone)
 - [Android native notifications](reference/android-notifications.md) — system-owned surfaces, compact hierarchy, `RemoteViews`, adaptive light/dark styling, journey rails, preview parity and OEM-device verification
 - [House style](reference/house-style.md) — the complete warm editorial default for apps with no system of their own: composition, imagery, proportions, tokens, restrained glass, bilingual type and component defaults
 - [Screen patterns](reference/screen-patterns.md) — archetypes (board, record drawer, stock list, overview, catalog) and the visual devices that replace text, web + Flutter + mobile layout
@@ -399,6 +406,9 @@ Don't write the motion yourself; `animate` owns it.
       per device; volume is never silently zero.
 - [ ] Screenshots are of the busiest real state with full data, and the step 8 visual rubric was
       answered from the opened images.
+- [ ] Home-screen widgets: `android-widget-guard.sh` is clean, and the widget was seen placed on two
+      launcher families, a foldable cover screen and its narrowest resize, with no cut line and its
+      device at least ~60% of the box's short side (step 10).
 - [ ] Nothing here is a motion decision — if it moves, it went to `animate`.
 - [ ] Every new component, and every changed one that had no motion, went through `animate`, and
       the `Motion:` line says what it decided for each.
