@@ -36,6 +36,12 @@ from a widget that shipped broken.
 - Below ~160 dp wide the header has room for the title and ↻ only: drop the time. Below ~190 dp,
   drop a line's second half ("Started 08:10 · breaks 0h 10m" becomes "Started 08:10") or use a
   shorter string, never an ellipsis.
+- **Every state, not just the one on screen today.** List each string a line can show (clocked in, on
+  break, off shift, loading, not linked, unavailable, target reached, error) and check its length
+  against the narrowest width: ~6.6 dp per character at 12 sp bold, ~5.8 at 11 sp. A device check
+  only sees the state the account is in, so the on-break line shipped cut ("On break since 08:…")
+  after every on-shift screenshot passed. Strings that can't fit get a narrow variant, or `maxLines = 2`
+  where the layout reserves the height.
 - Glance `Row` keeps only 10 children; launchers lay out a multi-word `TextView` left to right, so an
   Arabic sentence of separate words is one `Text` per word.
 
