@@ -31,7 +31,7 @@
 //   web network full|fast3g|slow3g|offline
 //   web stop                  close the browser
 // Env: OUT (run dir, required by start), PW_DIR (dir whose node_modules has playwright; default: the cwd's
-//      storage/playwright, then the cwd), LOCALE (default en-US), HEADED=1 to watch, WEB_SHOT_MAX, IDLE_MIN.
+//      storage/playwright, then the cwd), LOCALE (default en-US), HEADED=1 to watch, BLOCK_SERVICE_WORKERS=1 (needed for ROUTE_HOOK on a PWA), WEB_SHOT_MAX, IDLE_MIN.
 // Console errors and failed requests go to $OUT/console.log — for the orchestrator's triage, not the persona.
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
@@ -109,7 +109,13 @@ async function serve(startProfile) {
 
   async function open(url, storageState) {
     if (ctx) await ctx.close()
-    ctx = await browser.newContext({ ...profile, locale: process.env.LOCALE || 'en-US', colorScheme: scheme, storageState })
+    ctx = await browser.newContext({
+      ...profile,
+      locale: process.env.LOCALE || 'en-US',
+      colorScheme: scheme,
+      storageState,
+      serviceWorkers: process.env.BLOCK_SERVICE_WORKERS === '1' ? 'block' : 'allow',
+    })
     await ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {}) // copy/paste works like a real browser
     // Optional orchestrator hook: ROUTE_HOOK=<file.mjs> whose default export (ctx, log) can ctx.route()
     // API responses to inject test data without seeding a shared DB. The persona never sees it.
@@ -218,7 +224,7 @@ async function serve(startProfile) {
     profile: async ([name]) => {
       const next = profileOf(name)
       if (!!next.hasTouch === !!profile.hasTouch) { profile = next; await page.setViewportSize(next.viewport); return `viewport ${name}` }
-      const url = page.url(), state = await ctx.storageState()
+      const url = page.url(), state = await ctx.storageState({ indexedDB: true }) // keep IndexedDB: web apps store data there (a lost DB looked like a till bug, 12-16)
       profile = next; await open(url, state)
       return `reopened at ${name} (touch ${next.hasTouch ? 'on' : 'off'}); unsaved form input was lost`
     },
