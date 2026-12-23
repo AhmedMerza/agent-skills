@@ -21,7 +21,7 @@ You are the lead. The user gives you a **task** and **teammate roles** in the pr
 ## Startup
 
 1. Restate task and roles in 3–5 lines: goal, who owns what, what "done" means. Ask only if something blocks the start.
-2. Split work so teammates own **disjoint files/areas**; parallelize independent work, sequence dependent work.
+2. Split work so teammates own **disjoint files/areas**; parallelize independent work, and give every step a start condition ("Start conditions, not a sequence" below).
 3. **Worktree per writer.** Every code-writing teammate gets its own worktree and branch (`isolation: "worktree"`). Never run two writers in one tree: interactive staging (`git add -p`) is unavailable, so "stage only your own lines" cannot work and one teammate ends up committing another's half-done edits. Files several teammates need (routes, migrations, shared config) get one owner, or are edited only during integration.
 4. **Contract first.** Where one teammate consumes another's output (API shapes, settings fields, event names), name the owner and have it publish the schema, with request and response examples, into the ledger early. Forward it to consumers when it appears; never let two teammates invent the same field.
 5. **Shared resources.** Give each teammate a slot for anything that can collide: dev-server port, emulator/browser, database, migrations.
@@ -35,6 +35,17 @@ You are the lead. The user gives you a **task** and **teammate roles** in the pr
 Every brief is self-contained and uses the template: goal, **the user's words verbatim** (gates judge against them, not your summary), **data gaps** (a UI brief whose screen needs fields the API lacks also dispatches that backend task; "no backend work" is the user's call, not yours), owned files, do-not-touch, project rules, contracts, slot, worktree, **definition of done**, **report format**, and the stop rule **"if blocked or ambiguous, stop and report the question — don't guess."**
 
 When the user says what information staff need ("show what to stop"), the brief says where it goes: alerts are one line + one action, the information lives in the detail view behind a tap (ui-polish step 4, transient chrome). Don't relay it as "put it in the alert".
+
+## Start conditions, not a sequence
+
+Applies in both modes, to every brief, order to a sub-lead, queue row and ETA. A worker runs "A → B → C" one by one, so a list of gates written with arrows becomes a queue nobody intended.
+- **Write each step as `step · who · starts when`.** "Starts when" is `now` or the one thing the step consumes: a commit, a build, a dataset, a published contract. No arrows between steps.
+- **A check is not a start condition.** Tests, a look at screenshots, a review and the user's yes go on a separate `Before <merge/publish/deploy>:` line. They run beside the build and hold only the step that can't be undone. Say what is redone if one fails.
+- **Start every `now` step in the same turn,** including preparation taken out of later steps: the test machine, "before" captures, test data, the publish command. A worker or machine told to wait is a step to split.
+- **An ETA is the longest chain, not the sum.** Before you send it, try to shorten that chain's longest step, and name what sets the time. The user should never have to ask "can't these run at the same time?".
+- Limits stay: worker and heavy-run caps, one writer per worktree, and the build that was tested is the build that ships.
+
+*(A hotfix, 2026-12-23: "images to me → build → test install" held a 20-minute build behind an image check it did not need, until the user asked why.)*
 
 ## Mid-run requests
 
