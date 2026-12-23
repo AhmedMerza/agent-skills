@@ -14,6 +14,8 @@ OWN: <files/areas you may edit>          DO NOT TOUCH: <everything else>
 RULES: <constraints from the project's CLAUDE.md>
 CONSUMES: <contract, owner>              PUBLISHES: <contract you must publish early, in the ledger's schema format>
 SLOT: <port / emulator / DB name you alone may use>
+STEPS: <step · starts when: now | the commit/build/data it consumes>   (order here is not a sequence)
+BEFORE <merge/publish>: <checks and approvals; they run beside the steps and hold only this>
 WORKTREE: <path and branch>. Commit on your branch only; never push to <main branch> unless the lead says so. Never force-push.
 
 DEFINITION OF DONE
@@ -91,6 +93,9 @@ NEEDS THE USER'S YES (send it to the manager as a question, finish the parts it 
 - merging to a protected branch; deploys; production data; anything posted outside the team
 - a product call DECISIONS.md does not answer
 NEVER: force-push, push to the main branch, edit another worker's area.
+
+STEPS: <step · who · starts when: now | the commit/build/data it consumes>   (order here is not a sequence)
+BEFORE <merge/publish/deploy>: <checks and approvals; they run beside the steps and hold only this>
 
 ITEM: <issue #, done-criteria>. Start now. When its MR passes the gates, send the report below and
   END YOUR TURN: Agent Worlds delivers your report and closes this session; the manager starts a new
