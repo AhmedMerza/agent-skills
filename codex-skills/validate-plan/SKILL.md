@@ -36,6 +36,7 @@ Attack the plan as an adversary who wants it to fail in production:
 - **Blast radius** — the sibling caller / dependent / consumer the plan forgot. If it touches a shared function, does it fix the *root cause* or just the one path named? Who else calls it?
 - **Safety** — multi-tenant isolation, data loss, security, migration reversibility, money/ledger invariants.
 - **Hidden coupling** — ordering, caching, queue/worker code that must be restarted, config that won't reload.
+- **Built for one receiver** — if a product that serves many customers or apps connects to another system, could another company or app connect tomorrow without a code change? A no (receiver's name in a setting, column or function; a single URL where a list belongs; a payload shaped for one app) is a 🔧, even if the request names only one.
 - **Scope drift** — is it over-built (abstractions/deps nobody asked for) or under-built (a shortcut with an unnamed ceiling)?
 
 ### 4. Verdict
