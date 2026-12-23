@@ -146,6 +146,10 @@ Recommendation is LOOKS DESIGNED or LOOKS UNFINISHED, with the one reason that d
 ### Environment notes, data left behind
 ```
 
+**Post the result on the MR.** When the walkthrough is for an open MR/PR and you may comment on it, whoever ran the personas posts one comment: per persona the errand, `easy` / `struggle` / `gave up`, and where it stalled; then this line, so a lead that restarted (or a merge script) finds it:
+`Persona-gate: <sha8 tested> EN=<easy|struggle|gave-up> AR=<easy|struggle|gave-up> report=<absolute path>`
+Each language gets its worst persona's outcome on the MR's own errand. `easy` = reached without a long stall, wrong turn or hint. The report names the same sha. Never write pass/fail, and never upgrade a struggle because the builder fixed something afterwards: run new personas on the final UI and post a new comment. If you may not comment, return the text to the lead to post.
+
 Severity by the person's outcome: **Blocker** = gave up or couldn't finish the core goal · **Major** = finished only after a long stall or wrong turn, or hesitated or left at a step because they stopped trusting it (a worry voiced on a screen they then completed is Minor) · **Minor** = hesitated, recovered. A defect no persona reached goes under "Found in triage, not hit", with no outcome severity. Evidence is the persona's own words plus the screenshot path. In `diff` mode compare the scoreboard and finding list to the previous report and say better / worse / unchanged. In `ab` mode lead with the head-to-head table and the per-beat verdict (see **Old vs new**).
 
 When the user wants trackable work, turn blockers into issues (one per blocker: persona evidence, cause, fix, acceptance check) with the project's tracker CLI. Creating issues is an outward action: only when asked.
