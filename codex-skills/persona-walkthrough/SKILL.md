@@ -17,6 +17,12 @@ A launch message should contain no product explanation: “Read `<brief-absolute
 
 If `collaboration.spawn_agent` is unavailable or capped, do not skip: start each persona as a fresh `claude -p` / `codex exec` process per the shared skill's **No subagent tool** section. If the screen driver is unavailable, report that coverage limit rather than simulating a persona yourself. Persona walkthrough is required for UI changes.
 
+## Post the result on the MR
+
+**Post the result on the MR.** When the walkthrough is for an open MR/PR and you may comment on it, whoever ran the personas posts one comment: per persona the errand, `easy` / `struggle` / `gave up`, and where it stalled; then this line, so a lead that restarted (or a merge script) finds it:
+`Persona-gate: <sha8 tested> EN=<easy|struggle|gave-up> AR=<easy|struggle|gave-up> report=<absolute path>`
+Each language gets its worst persona's outcome on the MR's own errand. `easy` = reached without a long stall, wrong turn or hint. The report names the same sha. Never write pass/fail, and never upgrade a struggle because the builder fixed something afterwards: run new personas on the final UI and post a new comment. If you may not comment, return the text to the lead to post.
+
 ## Live-session soak: apps with background sync, sessions or auth
 
 Mandatory in **every** walkthrough on an app that runs background sync, holds a signed-in session or has auth/PIN/permission gates (a till, a shop app, anything with shifts), whatever the MR is about. One clean pass of screenshots does not cover it. *Calibrated 2026-12-08 on the Xeroz POS: every unchanged background sync bumped an auth "epoch", so a signed-in cashier got "Sign in first" or a PIN prompt at Add item, Kitchen send and Complete payment, and opening a shift mid-payment wiped the typed amount. Unit tests and walkthroughs all passed because nobody completed a flow while a sync landed; the owner found it on a real device.*
