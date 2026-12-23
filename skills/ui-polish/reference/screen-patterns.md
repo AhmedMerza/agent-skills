@@ -131,6 +131,9 @@ user rejecting a reference's look while loving its notions:
 - **Drawn art clears a bar or is cut.** One illustration style per product, layered depth
   (shading, reflection, interior), and variants by the product's real domain types (one shop front
   per shop category, not one generic shop). A flat, basic drawing reads as cheap — worse than none.
+  **Missing art is generated in the app's own render style**: pass two or three of its existing
+  renders as style references, ask for a transparent background, and judge the result on both
+  theme grounds (a dark subject vanishes on a dark canvas without a rim light) before it ships.
 - **Honest unknown.** Data down shows the object ghosted or hatched with "unavailable" and a retry,
   never an empty jar or an empty street.
 - **Don't bury the daily controls.** A rich live view must not push the shortcuts people use every

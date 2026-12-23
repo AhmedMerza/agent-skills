@@ -29,7 +29,7 @@ Mandatory in **every** walkthrough on an app that runs background sync, holds a 
 
 With real background sync running against a real server (never a fake; look up the sync interval in code), and waiting past at least one sync interval mid-flow (e.g. sitting on a screen past one sync before the final tap):
 1. Complete the **changed flow of this MR** end to end, whatever it is (kitchen board, printing, settings, QR, staff, reports, ...), at least twice. If the flow crosses a state change mid-way (e.g. opening a shift from inside payment), confirm nothing typed is lost.
-2. Run a short **core smoke**: sign in, add an item, Complete payment, and one action from the MR's area.
+2. Run a short **core smoke adapted to the app's primary lifecycle**: sign in, complete the role's main create/use/finish path, then one action from the MR's area. For an appointment app this means booking or opening an appointment and completing its next legitimate lifecycle action; do not reuse the POS add-item/payment example outside a till.
 
 - **Gate:** any surprise sign-in, PIN, permission or "session expired" prompt, lost input, reset screen, stale data after a sync, or refused action while legitimately signed in is a **P1 blocker**. It is never "test environment noise" without proof from a baseline run.
 - **Report** the sync interval used, how many syncs landed during the flows, and the result.

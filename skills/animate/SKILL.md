@@ -121,6 +121,21 @@ are a GSAP timeline (SVG polygon `attr` tweens, an arc via two eased axes); the 
 the GSAP rule is a true per-frame physics loop (rAF writing CSS variables), which no tween expresses. Flutter: `CustomPainter` + one `AnimationController`
 (disposed in `dispose()`).
 
+**A commit screen can be the signature moment.** When the action hands work to someone else (order
+placed, shipment booked, request sent), replace the static "success" dialog with a small scene that
+tells what happens next. The thing the user chose (vehicle, parcel, plane) drives in, the context
+builds around it, its path draws and the destination lands. Main beat ~1.3 s, all still by ~3.3 s,
+one controller; text and numbers rise in beside it, and Close works from frame one. Under reduced
+motion, show the final frame. Rules learned building one the owner approved:
+- **It is an illustration, never a fake live view.** No map position, no "on the way" before a
+  driver exists. Live position belongs to the real tracking map.
+- **Pick the object from real data** (the order's vehicle type, mapped through the app's existing
+  asset table) and keep a fallback object for unknown types.
+- **Respect the render's facing.** When assets face different ways, turn the scene's path to suit
+  each one; never mirror a render (lights, plates and text go backwards). Mirror the whole scene in RTL.
+- **Measure that it settles**: diff consecutive recorded frames. The change must fall to ~0 and stay
+  there, with no late jump.
+
 ## The `/animate` workflow
 
 ### 1. Detect the platform
