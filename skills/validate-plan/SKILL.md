@@ -48,7 +48,8 @@ Push for the better shape only on **evidence of growth**, never "might need it s
 - each value needs its own details (currency, tax, who/when, note);
 - the count varies per row, or most of the columns are NULL on most rows;
 - reports need to group by type and can only do it with a `CASE` over every column;
-- the user said more are coming.
+- the user said more are coming;
+- a product that serves many customers or apps is connecting to another system. This alone is enough: ask "could another company or app connect tomorrow without a code change?" A no (receiver's name in a setting, column or function; a single URL where a list belongs; a payload shaped for one app) is a 🔧.
 
 A new column / flag / branch is fine when it is a genuine one-to-one attribute (a status, a date, one reference) or the set is fixed and small with no growth in the history.
 
