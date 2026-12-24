@@ -1,3 +1,16 @@
+## Look wide before you choose
+
+Most weak choices are never noticed as choices: one line inside a bigger task, plan or status update, filled with the first idea that came to mind. Before you write down how a feature, rule, workflow, screen or process will work, including a side detail or a fallback nobody asked about:
+
+1. **Spot it.** Does this line leave someone a manual step, lock or block something, depend on someone remembering, or hide a result from the people who need it? Then it is a real choice, not a detail.
+2. **Restate the goal** as the result the person wants, with no solution in it.
+3. **Look wide.** Think of about 5 really different ways, at least 2 unusual: remove the need, make it automatic, reuse what is here, how good products do it, what the person doing the job would want, the opposite of the first idea.
+4. **Pick the simplest one that fully reaches the goal**, combining if better. The first idea may win, but it has to beat the others. Check the fallback the same way: "if it can't, someone does it by hand" is the first idea again, even when that someone is you. Look for another way that needs nobody (a scheduled job, a timed script) and offer by-hand only as the named last resort.
+5. **Automate chores, never someone's decision.** Approvals, money, access, deleting data and messages to outsiders stay with a person: route or escalate to another person, don't let the system decide.
+6. **Say it in one line:** picked X over Y because Z. Mention an unusual idea only if it has real value.
+
+Skip this for small fixes, and where the user already chose or one correct answer is known.
+
 # Agent skill routing
 
 Use the skills installed from `agent-skills` when the task reaches their trigger. Say which skill you are applying and why. The skill is a procedure to follow, not just a label to mention. Read its `SKILL.md` before acting. An explicit user request for a skill takes priority; do not force every task through the entire chain.
