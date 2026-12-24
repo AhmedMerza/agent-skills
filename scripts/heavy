@@ -16,6 +16,8 @@ set -u
 # Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
 is_test=0; has_target=0
 case " $* " in
+  *" -m unittest discover"*) ;;                # whole suite: batch lane
+  *" -m unittest "[!-]*) is_test=1 ;;         # named modules/files: targeted
   *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
 esac
 if [ "$is_test" = 1 ]; then
