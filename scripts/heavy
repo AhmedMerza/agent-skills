@@ -18,6 +18,12 @@ is_test=0; has_target=0
 case " $* " in
   *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
 esac
+# python -m unittest <module>: targeted. The bare suite, `discover` and anything inside a `bash -c` string stay batch.
+for i in $(seq 3 $#); do
+  if [ "${*:i-2:1} ${*:i-1:1}" = "-m unittest" ]; then
+    case "${*:i:1}" in -*|discover) ;; *) is_test=1; has_target=1 ;; esac
+  fi
+done
 if [ "$is_test" = 1 ]; then
   prev_dd=0
   for a in "$@"; do

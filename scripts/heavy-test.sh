@@ -69,6 +69,14 @@ export TESTMARK="$dir/test.ran"
 HEAVY_DIR="$ld" HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 PATH="$dir/bin:$PATH" "$heavy_bin" pytest -k foo >"$dir/lane.out" 2>&1
 [ -e "$TESTMARK" ] || { echo "test command blocked by batch lane" >&2; exit 1; }
 grep -q "(test)" "$dir/lane.out" && grep -q "test slot" "$dir/lane.out" || { echo "test command did not use test lane/slot" >&2; cat "$dir/lane.out" >&2; exit 1; }
+# python -m unittest: a named module is a test run; the bare whole suite stays in the batch lane
+printf '#!/bin/sh\nexit 0\n' > "$dir/bin/python3"; chmod +x "$dir/bin/python3"
+HEAVY_DIR="$ld" HEAVY_SLOTS=1 PATH="$dir/bin:$PATH" timeout 10 "$heavy_bin" python3 -m unittest tests.test_x 2>&1 | grep -q "test slot" || { echo "named unittest module did not use the test lane" >&2; exit 1; }
+HEAVY_DIR="$dir/whole" PATH="$dir/bin:$PATH" timeout 10 "$heavy_bin" bash -c 'python3 -m unittest tests.test_x' 2>&1 | grep -q "batch slot" || { echo "unittest inside bash -c was refused or left the batch lane" >&2; exit 1; }
+for whole in "" discover; do
+  HEAVY_DIR="$dir/whole" PATH="$dir/bin:$PATH" timeout 10 "$heavy_bin" python3 -m unittest $whole 2>&1 | grep -q "batch slot" || { echo "whole unittest suite left the batch lane" >&2; exit 1; }
+done
+rm "$dir/bin/python3"
 # a second batch command must wait while the batch slot is held
 b2="$dir/b2.started"
 HEAVY_DIR="$ld" HEAVY_BATCH_SLOTS=1 HEAVY_POLL=1 "$heavy_bin" bash -c 'touch "$1"' bash "$b2" >/dev/null 2>&1 &
