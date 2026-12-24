@@ -45,7 +45,8 @@ $D start '{url}' {profile}   # once, at the very start: opens the browser as a f
 $D shot                      # screenshot of the window -> prints a PNG path (and any LOOK: lines); READ that image with the Read tool to see it
 $D texts                     # what a screen reader hears (use it only if the image is unclear)
 $D tap X Y                   # click
-$D scroll down|up   $D type "text"   $D key back|enter|tab|del|esc (or any key/combo: t, ctrl+v)   $D drag X1 Y1 X2 Y2 [shift]
+$D scroll down|up [X Y]     # defaults to the viewport centre; give a point inside a dialog to scroll its contents
+$D swipe X1 Y1 X2 Y2   $D type "text"   $D key back|enter|tab|del|esc (or any key/combo: t, ctrl+v)   $D drag X1 Y1 X2 Y2 [shift]
 $D url                       # read the address bar   ·   $D goto URL   # type an address into it
 $D files                     # your phone's Files/Gallery (downloads land here too)
 $D pick NAME [NAME...]       # after a tap opens the file/photo picker: choose these files from it

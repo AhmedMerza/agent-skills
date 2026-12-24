@@ -193,18 +193,18 @@ async function serve(startProfile) {
       await settle(); return ''
     },
     swipe: async ([x1, y1, x2, y2]) => {
-      const x = px(x1), y = px(y1), xDistance = x - px(x2), yDistance = y - px(y2)
-      if (profile.hasTouch) await cdp.send('Input.synthesizeScrollGesture', { x, y, xDistance: -xDistance, yDistance: -yDistance, gestureSourceType: 'touch' })
-      else { await page.mouse.move(x, y); await page.mouse.wheel(xDistance, yDistance) }
+      const x = px(x1), y = px(y1)
+      await page.mouse.move(x, y)
+      await page.mouse.wheel(x - px(x2), y - px(y2))
       await page.waitForTimeout(400); return ''
     },
     scroll: async ([dir, rawX, rawY]) => {
-      const h = page.viewportSize().height * 0.8
-      const x = rawX === undefined ? page.viewportSize().width / 2 : px(rawX)
-      const y = rawY === undefined ? page.viewportSize().height / 2 : px(rawY)
-      const yDistance = dir === 'up' ? -h : h
-      if (profile.hasTouch) await cdp.send('Input.synthesizeScrollGesture', { x, y, yDistance: -yDistance, gestureSourceType: 'touch' })
-      else { await page.mouse.move(x, y); await page.mouse.wheel(0, yDistance) }
+      const { width, height } = page.viewportSize()
+      // A touchscreen tap leaves the mouse at its previous position.
+      const x = rawX === undefined ? width / 2 : px(rawX)
+      const y = rawY === undefined ? height / 2 : px(rawY)
+      await page.mouse.move(x, y)
+      await page.mouse.wheel(0, (dir === 'up' ? -1 : 1) * height * 0.8)
       await page.waitForTimeout(400); return ''
     },
     type: async ([text]) => { await page.keyboard.type(text, { delay: 30 }); return '' },
