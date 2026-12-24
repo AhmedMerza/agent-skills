@@ -158,11 +158,13 @@ def run(a):
     guard = guard_settings(a.out)
     arms = ["old", "new"] if a.new else ["old"]
     todo = [(arm, i) for i in range(first, first + a.pairs) for arm in (arms if i % 2 == 0 else arms[::-1])]
-    lock, spent = threading.Lock(), dict(done=0.0, flying=0, most=0.0)
+    lock, spent = threading.Condition(), dict(done=0.0, flying=0, most=0.0)
 
     def go(item):
         with lock:
-            if spent["done"] + (spent["flying"] + 1) * reserve(spent["most"], a.max_usd) > a.budget_usd:
+            over = lambda: spent["done"] + (spent["flying"] + 1) * reserve(spent["most"], a.max_usd) > a.budget_usd
+            lock.wait_for(lambda: not over() or not spent["flying"])  # a finishing run shows its real cost
+            if over():
                 print(f"budget: skipped {item}", flush=True)
                 return None
             spent["flying"] += 1
@@ -178,6 +180,7 @@ def run(a):
                 if row:  # saved after every run, so a crash or a stop loses nothing
                     rows.append(row)
                     dump(dict(meta, runs=rows), os.path.join(a.out, "runs.json"))
+                lock.notify_all()
         return row
 
     with ThreadPoolExecutor(min(a.jobs, 3)) as pool:
