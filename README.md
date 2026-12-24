@@ -51,6 +51,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `changelog-generate` | Changelogs and release notes from commits/PRs; forge- and tag-aware. |
 | `i18n-sync` | Keeps locale files in key parity; finds silent-fallback strings. |
 | `tool-compare` | Is this external tool worth adopting for THIS project? Reads source, not README. |
+| `skill-loop` | Makes a skill faster and cheaper without losing quality: measure, fix a copy, blind old-vs-new, ask before installing. |
 | `skill-compare` | Prices an external skill against this collection. Verdict: adopt/graft/skip. |
 | `skill-audit` | Watches installed skills for misbehavior; proposes fixes only on repeat evidence. |
 | `time-doctor` | Finds wasted time (slow builds, tests, waits, needless soaks) from history and the current step, fixes the cause, proves it. CI goes to `ci-doctor`. |

@@ -14,6 +14,7 @@ arm saves into --out are listed in summary.json.
 
 usage: run_arm.py --arm with|without|<label> --skill NAME --workdir DIR --prompt-file FILE --out DIR
                   [--model haiku] [--max-usd 1.0] [--invoke natural|slash] [--device SERIAL] [--setup SCRIPT]
+                  [--claude-arg=ARG ...]   (extra flags passed to claude, e.g. --claude-arg=--settings)
   --arm without blocks the skill; any other label (with, old, new...) leaves it available.
 """
 import argparse, fcntl, glob, json, os, subprocess, sys, time
@@ -57,6 +58,7 @@ def main():
     ap.add_argument("--allow", default=ALLOWED, help="allowed tools; narrow Bash for device arms, e.g. 'Read,Bash(/arm/droid:*)'")
     ap.add_argument("--device")
     ap.add_argument("--setup")
+    ap.add_argument("--claude-arg", action="append", default=[])
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)
@@ -88,7 +90,7 @@ def main():
     cmd = ["claude", "-p", prompt, "--model", a.model, "--max-budget-usd", a.max_usd, "--no-session-persistence",
            # explicit mode: the user's default (e.g. auto) would put a classifier in the arm and make arms differ
            "--permission-mode", "default",
-           "--output-format", "stream-json", "--verbose", "--allowedTools", a.allow, "--disallowedTools", *denied]
+           "--output-format", "stream-json", "--verbose", "--allowedTools", a.allow, "--disallowedTools", *denied, *a.claude_arg]
     stream = os.path.join(a.out, "stream.jsonl")
     t0 = time.time()
     with open(stream, "w") as out:
