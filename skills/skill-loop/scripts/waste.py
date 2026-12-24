@@ -13,7 +13,8 @@ from datetime import datetime
 
 BIG = 10_000  # characters of tool output, about 2.5k tokens
 READONLY = re.compile(r"^\s*(cat|ls|grep|rg|head|tail|wc|find|sed -n|git (log|show|diff|status))\b")
-SLEEP = re.compile(r"\bsleep\s+([\d.]+)([smh]?)|\b(until|while)\b.*\bsleep\b", re.S)
+# a real number only: `grep "sleep ..."` or `sleep 1.2.3` is text, not a wait
+SLEEP = re.compile(r"\bsleep\s+(\d+(?:\.\d+)?|\.\d+)([smh]?)(?![\w.])|\b(until|while)\b.*\bsleep\b", re.S)
 
 
 def ts(d):
@@ -79,7 +80,7 @@ def flags(acts, texts):
     for n, a in enumerate(acts, 1):
         t = target(a)
         if a["name"] in ("Edit", "Write"):
-            seen.pop(("Read", t, None, None), None)
+            seen = {k: v for k, v in seen.items() if k[:2] != ("Read", t)}  # every range of that file
         key = (a["name"], t, a["input"].get("offset"), a["input"].get("limit"))
         if a["name"] in ("Read", "Bash", "Grep", "Glob"):
             if key in seen:
@@ -148,6 +149,27 @@ def self_test():
         assert want in text, (want, text)
     clean = report(call(1, "Bash", {"command": "make"}, "ok", 1))
     assert "No waste worth fixing" in clean, clean
+    # what must stay quiet, or be subtracted
+    quiet = report([*call(1, "Read", {"file_path": "/w/a.md", "limit": 5}, "x", 1), *call(2, "Edit", {"file_path": "/w/a.md"}, "ok", 5),
+                    *call(3, "Read", {"file_path": "/w/a.md", "limit": 5}, "y", 9)])
+    assert "repeat" not in quiet, quiet
+    quiet = report([*call(1, "Grep", {"pattern": "todo"}, "/w/src/x.py", 1), *call(2, "Read", {"file_path": "/w/src/x.py"}, "x", 5)])
+    assert "serial" not in quiet, quiet
+    subagent = [json.dumps(dict(json.loads(x), parent_tool_use_id="p")) for i in (1, 2)
+                for x in call(i, "Read", {"file_path": f"/w/{i}.md"}, "x", i * 4)]
+    quiet = report(subagent)
+    assert "serial" not in quiet, quiet
+    quiet = report([*call(1, "Read", {"file_path": "/w/c.md"}, "parse_widget_rows " * 40, 1), *call(2, "Bash", {"command": "grep parse_widget_rows ."}, "x", 5)])
+    assert "unused?" not in quiet, quiet
+    for text_only in ('grep -rn "sleep ..." lib', "rg 'sleep .' src", 'echo "add a sleep 1.2.3 here"'):
+        quiet = report(call(1, "Bash", {"command": text_only}, "x", 1))
+        assert "sleep/poll" not in quiet, quiet
+    poll = report(call(1, "Bash", {"command": "until curl -s localhost; do sleep $N; done"}, "x", 1))
+    assert "sleep/poll" in poll, poll
+    person = lambda t: json.dumps(dict(type="user", timestamp=f"2030-01-01T00:00:{t:02d}Z", message=dict(content="next")))
+    said = json.dumps(dict(type="assistant", timestamp="2030-01-01T00:00:03Z", message=dict(content=[dict(type="text", text="done")])))
+    span = report([person(0), *call(1, "Bash", {"command": "make"}, "ok", 1), said, person(50), *call(2, "Bash", {"command": "make -k"}, "ok", 51)])
+    assert "(transcript: may include waiting) 6.0s" in span and "  2   1.0   2.0" in span, span
     print("waste.py self-test ok")
 
 
