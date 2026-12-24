@@ -101,7 +101,8 @@ ITEM: <issue #, done-criteria>. Start now. When its MR passes the gates, send th
   END YOUR TURN: Agent Worlds delivers your report and closes this session; the manager starts a new
   worker for the next item. Never wait inside your turn (no sleep loops, no polling aw_inbox). If you
   are blocked on a question, send it to the manager with aw_send, then end your turn with the same
-  question as your LAST line, ending in "?"
+  question as your LAST line, written as: FOR THE LEAD, not the user: <question>?
+  The user can see this screen, so never write a bare "Can you ...?" there. Keep the final "?"
   (that keeps this session open; any other ending closes it). The answer arrives as mail.
 
 REPORT (one aw_send per finished item, exactly this):
