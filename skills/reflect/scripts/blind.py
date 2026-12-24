@@ -12,7 +12,8 @@ Structural markers can still de-blind: if one arm's output uses a line format th
 (SCREEN:, CLARITY:, a new log tag), the script lists those markers. Normalise them with --strip REGEX
 when that doesn't remove what is being graded; otherwise report the grading as not fully blind.
 
-usage: blind.py --skill NAME --with FILE --without FILE --out DIR [--strip REGEX ...]
+usage: blind.py --skill NAME --with FILE --without FILE --out DIR [--strip REGEX ...] [--skill-file SKILL.md ...]
+  --skill-file replaces the installed skill as the source of template lines (give one per version).
 """
 import argparse, glob, json, os, random, re, shutil
 
@@ -40,9 +41,10 @@ def main():
     ap.add_argument("--without", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--strip", action="append", default=[])
+    ap.add_argument("--skill-file", action="append", default=[])
     a = ap.parse_args()
-    path = os.path.expanduser(f"~/.claude/skills/{a.skill}/SKILL.md")
-    skill_lines = {l.strip() for l in open(path, errors="replace")} if os.path.exists(path) else set()
+    paths = a.skill_file or [os.path.expanduser(f"~/.claude/skills/{a.skill}/SKILL.md")]
+    skill_lines = {l.strip() for p in paths if os.path.exists(p) for l in open(p, errors="replace")}
     pair = [("with", a.with_), ("without", a.without)]
     random.shuffle(pair)
     os.makedirs(a.out, exist_ok=True)

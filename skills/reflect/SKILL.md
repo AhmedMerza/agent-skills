@@ -11,6 +11,7 @@ Skills feel useful. Feeling is not evidence: a skill can add ceremony, tokens an
 **What this is NOT**
 - **Not `skill-audit`.** That logs observable problems (overrides, corrections, misfires) and never runs a test. `/reflect` *reads* its log for suspicions, then tests them. Run `skill-audit` for cheap upkeep, `/reflect` to find out whether a skill earns its place.
 - **Not `skill-compare`** (judges an *external* skill before adoption) and not `skill-creator` (builds and tunes *one new* skill with a viewer). This sweeps the skills you already own.
+- **Not `skill-loop`.** `/reflect` asks whether a skill helps at all (with vs without). `skill-loop` asks whether a skill that helps can do the same job with less time and cost (old vs new).
 - **Not a self-review.** "I think it helped" is not a result. Only graded run pairs are.
 
 ## The gate

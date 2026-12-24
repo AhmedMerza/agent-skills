@@ -53,6 +53,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `tool-compare` | Is this external tool worth adopting for THIS project? Reads source, not README. |
 | `skill-compare` | Prices an external skill against this collection. Verdict: adopt/graft/skip. |
 | `skill-audit` | Watches installed skills for misbehavior; proposes fixes only on repeat evidence. |
+| `skill-loop` | Makes a skill faster and cheaper without losing quality: measure, fix a copy, blind old-vs-new, ask before installing. |
 
 ## When to reach for which
 
