@@ -8,7 +8,7 @@ sleep_pids=()
 run_groups=()
 cleanup() {
   for pid in "${run_groups[@]}"; do
-    kill -TERM -- "-$pid" 2>/dev/null || true
+    kill -KILL -- "-$pid" 2>/dev/null || true
   done
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
@@ -25,6 +25,78 @@ run_detached() {
   local marker=$1
   "$heavy_bin" bash -c 'setsid sleep 60 & echo "$!" > "$1"' bash "$marker"
 }
+
+fail() { echo "$*" >&2; exit 1; }
+await_output() {
+  local pattern=$1 file=$2
+  for _ in $(seq 1 60); do
+    grep -Eq "$pattern" "$file" 2>/dev/null && return
+    sleep 0.1
+  done
+  cat "$file" >&2
+  fail "missing '$pattern' in $file"
+}
+
+playwright_regressions() {
+  local status=0
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+  chmod +x "$dir/bin/npx"
+  export PATH="$dir/bin:$PATH" TESTMARK="$dir/playwright-wrapper.ran"
+
+  if [ "${1:-}" != playwright-options ]; then
+    "$heavy_bin" /usr/bin/env npx playwright test >"$dir/playwright-wrapper" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "wrapped bare Playwright reached the runner (exit $status)"
+    "$heavy_bin" /usr/bin/env npx playwright test tests/a.spec.ts >"$dir/playwright-wrapper" 2>&1 ||
+      fail "wrapped targeted Playwright was refused"
+    [ -e "$TESTMARK" ] && grep -q 'test slot' "$dir/playwright-wrapper" ||
+      fail "wrapped targeted Playwright missed the test lane"
+    echo "playwright-wrappers: PASS"
+  fi
+
+  if [ "${1:-}" != playwright-wrappers ]; then
+    "$heavy_bin" npx playwright test --workers 2 tests/cart.spec.ts >"$dir/playwright-workers" 2>&1 ||
+      fail "Playwright --workers 2 with a spec was refused"
+    grep -q 'test slot' "$dir/playwright-workers" || fail "Playwright --workers missed the test lane"
+    rm "$TESTMARK"
+    status=0
+    "$heavy_bin" npx playwright test --unknown=value tests/a.spec.ts >"$dir/playwright-unknown" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] &&
+      grep -q 'unrecognized Playwright test option: --unknown' "$dir/playwright-unknown" ||
+      fail "unknown Playwright option was not named and refused (exit $status)"
+    echo "playwright-options: PASS"
+  fi
+}
+
+cancel_ignoring_term() {
+  local pid status=0 child_state
+  "$heavy_bin" --detach cancel-ignoring-term bash -c '
+    trap "" TERM
+    echo "$$" > "$1"
+    exec sleep 30
+  ' bash "$dir/ignoring.pid" >/dev/null || fail "could not detach TERM-ignoring fixture"
+  pid=$(cat "$HEAVY_RUN_DIR/cancel-ignoring-term.pid")
+  run_groups+=("$pid")
+  await_output '^[0-9]+$' "$dir/ignoring.pid"
+  timeout 14 "$heavy_bin" --cancel cancel-ignoring-term || fail "cancel did not return after escalating"
+  "$heavy_bin" --wait cancel-ignoring-term --max 1 || status=$?
+  flock -n "$HEAVY_DIR/batch1" true || fail "TERM-ignoring payload left the batch slot locked (wait exit $status)"
+  [ "$status" -eq 143 ] || fail "TERM-ignoring cancellation returned $status, expected 143"
+  child_state=$(ps -o stat= -p "$(cat "$dir/ignoring.pid")" || true)
+  [[ -z "$child_state" || "$child_state" == Z* ]] || fail "TERM-ignoring payload still running"
+  unset 'run_groups[-1]'
+  echo "cancel-ignoring-term: PASS"
+}
+
+# Allow a single regression to be run against a deliberately reverted fix.
+export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
+export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1
+case "${1:-}" in
+  playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
+  cancel-ignoring-term) cancel_ignoring_term; exit ;;
+  "") ;;
+  *) fail "unknown regression: $1" ;;
+esac
 
 marker="$dir/detached.pid"
 HEAVY_DIR="$dir/slots" HEAVY_SLOTS=1 run_detached "$marker"
@@ -105,17 +177,6 @@ rm "$pd/PAUSE"
 for _ in $(seq 1 10); do [ -e "$ps_mark" ] && break; sleep 0.5; done
 [ -e "$ps_mark" ] || { echo "did not start after PAUSE removed" >&2; exit 1; }
 wait "$pp" 2>/dev/null
-
-fail() { echo "$*" >&2; exit 1; }
-await_output() {
-  local pattern=$1 file=$2
-  for _ in $(seq 1 60); do
-    grep -Eq "$pattern" "$file" 2>/dev/null && return
-    sleep 0.1
-  done
-  cat "$file" >&2
-  fail "missing '$pattern' in $file"
-}
 
 # Both help aliases must return while PAUSE is set and never create a queue lock.
 export HEAVY_DIR="$dir/new-slots" HEAVY_RUN_DIR="$dir/runs"
@@ -253,5 +314,8 @@ status=0
 [ "$status" -eq 143 ] || fail "identity fixture did not cancel"
 unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
+
+playwright_regressions
+cancel_ignoring_term
 
 echo "heavy-test: PASS"

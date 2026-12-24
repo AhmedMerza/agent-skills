@@ -23,7 +23,8 @@ Detached runs save <name>.log, <name>.pid and <name>.rc under
 $HEAVY_RUN_DIR (default ${XDG_CACHE_HOME:-~/.cache}/heavy-runs).
 Use a fresh name for each run. --wait returns the command's exit code,
 or 124 if the run is still pending after the time limit (default 280s).
---cancel sends TERM to the run group. A cancelled run returns 143.
+--cancel sends TERM to the run group, then KILL after 10s if needed.
+A cancelled run returns 143.
 EOF
 }
 
@@ -46,6 +47,34 @@ live_run() {
   local identity
   { read -r identity < "$run.identity"; } 2>/dev/null &&
     [ -n "$identity" ] && [ "$(run_identity "$pid")" = "$identity" ]
+}
+
+# The supervisor can exit before a TERM-ignoring grandchild. Check the
+# whole process group and ignore zombies, which cannot hold a slot.
+live_group() {
+  ps -s "$pid" -o pgid=,stat= | awk -v group="$pid" '
+    $1 == group && $2 !~ /^[ZX]/ { live = 1 }
+    END { exit !live }
+  '
+}
+
+cancel_run() {
+  kill -TERM -- "-$pid" || { [ -f "$run.rc" ]; return; }
+  local grace=$((SECONDS + 10))
+  while live_group; do
+    if [ "$SECONDS" -ge "$grace" ]; then
+      kill -KILL -- "-$pid" 2>/dev/null || ! live_group || return 1
+      # The supervisor cannot run its EXIT trap after KILL.
+      while live_run; do sleep 0.05; done
+      if [ ! -f "$run.rc" ]; then
+        (umask 077; printf '143\n' > "$run.rc.tmp") &&
+          mv -f -- "$run.rc.tmp" "$run.rc" || [ -f "$run.rc" ] || return 1
+      fi
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 0
 }
 
 cancel_detached() {
@@ -140,7 +169,7 @@ case "${1:-}" in
         exit 1
       fi
       if [ "$mode" = --cancel ]; then
-        kill -TERM -- "-$pid" || [ -f "$run.rc" ]
+        cancel_run
         exit "$?"
       fi
       if [ "$SECONDS" -ge "$deadline" ]; then
@@ -171,26 +200,40 @@ save_status() {
 # Consume values according to the Playwright test CLI. Unknown switches
 # fail closed so their values cannot accidentally authorize a full suite.
 playwright_has_target() {
-  local selected=1
+  local selected=1 option operand
   while [ $# -gt 0 ]; do
-    case "$1" in
-      --) break ;;
+    option=${1%%=*}
+    case "$option" in
+      --)
+        shift
+        for operand in "$@"; do
+          [ -z "$operand" ] || return 0
+        done
+        break ;;
       -g|--grep|-G|--grep-invert|--test-list)
-        [ $# -ge 2 ] || return 1
-        [ -z "$2" ] || selected=0
-        shift ;;
-      --grep=?*|--grep-invert=?*|--test-list=?*|-g?*|-G?*|--last-failed) selected=0 ;;
-      --project|--project=*)
+        if [[ $1 == *=* ]]; then
+          [ -z "${1#*=}" ] || selected=0
+        else
+          [ $# -ge 2 ] || return 1
+          [ -z "$2" ] || selected=0
+          shift
+        fi ;;
+      -g?*|-G?*|--last-failed) selected=0 ;;
+      --project)
         # --project is variadic, including when its first value uses '='.
         while [ $# -gt 1 ] && [[ $2 != -* ]]; do shift; done ;;
-      -c|-j|--add-reporter|--browser|--config|--global-timeout|--last-failed-file|--max-failures|--output|--repeat-each|--reporter|--retries|--run-agents|--shard|--test-list-invert|--timeout|--trace|--tsconfig|--ui-host|--ui-port|--update-source-method)
-        [ $# -ge 2 ] || return 1
-        shift ;;
+      -c|-j|--add-reporter|--browser|--config|--global-timeout|--last-failed-file|--max-failures|--output|--repeat-each|--reporter|--retries|--run-agents|--shard|--test-list-invert|--timeout|--trace|--tsconfig|--ui-host|--ui-port|--update-source-method|--workers)
+        if [[ $1 != *=* ]]; then
+          [ $# -ge 2 ] || return 1
+          shift
+        fi ;;
       --debug|--only-changed|--shuffle|-u|--update-snapshots)
         # Optional values consume the next non-option argument.
-        if [ $# -gt 1 ] && [[ $2 != -* ]]; then shift; fi ;;
-      --*=*|-c?*|-j?*|--fail-on-flaky-tests|--forbid-only|--fully-parallel|--headed|--ignore-snapshots|--list|--no-deps|--pass-with-no-tests|--quiet|--ui|-x|-h|--help) ;;
-      -*) return 1 ;;
+        if [[ $1 != *=* && $# -gt 1 && $2 != -* ]]; then shift; fi ;;
+      -c?*|-j?*|-u?*|--fail-on-flaky-tests|--forbid-only|--fully-parallel|--headed|--ignore-snapshots|--list|--no-deps|--pass-with-no-tests|--quiet|--ui|-x|-h|--help) ;;
+      -*)
+        printf '[heavy] unrecognized Playwright test option: %s\n' "$option" >&2
+        return 1 ;;
       ?*) selected=0 ;;
     esac
     shift
@@ -209,10 +252,19 @@ for i in $(seq 3 $#); do
     case "${*:i:1}" in -*|discover) ;; *) is_test=1; has_target=1 ;; esac
   fi
 done
-if [[ ${1##*/} == npx && ${2:-} == playwright && ${3:-} == test ]]; then
-  is_test=1
-  playwright_has_target "${@:4}" && has_target=1
-elif [ "$is_test" = 1 ]; then
+args=("$@")
+playwright_test=0
+for ((i = 1; i < ${#args[@]}; i++)); do
+  if [[ ${args[i-1]##*/} == playwright && ${args[i]} == test ]]; then
+    playwright_test=1
+    is_test=1
+    # Ignore any target detected by the generic test patterns.
+    has_target=0
+    playwright_has_target "${args[@]:i+1}" && has_target=1
+    break
+  fi
+done
+if [ "$playwright_test" = 0 ] && [ "$is_test" = 1 ]; then
   for a in "$@"; do
     case "$a" in
       --filter*|--filter=*|-k|-k*|-m|--testsuite*|--group*|--test-name*|--name*|--plain-name*|-t|--grep*) has_target=1 ;;
@@ -225,7 +277,6 @@ if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
   exit 64
 fi
 
-args=("$@")
 # flutter test: cap tester processes
 for i in "${!args[@]}"; do
   if [ "${args[$i]}" = test ] && [ "$i" -gt 0 ] && [[ "${args[$((i-1))]}" == *flutter ]]; then
