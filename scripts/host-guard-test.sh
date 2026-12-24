@@ -149,6 +149,11 @@ guard 65                         # hlo=1 only
 guard 65                         # hlo=2: PAUSE goes, limits stay lowered
 [ ! -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE kept after two runs at 65"
 is_cfg 13=2 4=3 || fail "heavy: limits restored at load 65: $(showdiff)"
+# An externally-cleared state must still release an orphaned heavy pause file.
+reset; mkdir -p "$t/state" "$t/heavy"; echo '{"hlo": 2, "heavy_paused": false, "disk_low": false}' > "$t/state/state.json"; : > "$t/heavy/PAUSE"
+guard 65
+[ ! -e "$t/heavy/PAUSE" ] || fail "heavy orphan: PAUSE not removed"
+grep -q "orphaned pause file removed" "$t/alert" || fail "heavy orphan: no orphan release alert"
 rm -rf "$t/state" "$t/heavy"; guard 150; guard 150; guard 65
 HOST_GUARD_DISK_FREE_GB=20 guard 65; HOST_GUARD_DISK_FREE_GB=20 guard 65
 [ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed while disk low"
