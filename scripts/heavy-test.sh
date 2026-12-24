@@ -5,7 +5,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 heavy_bin="${HEAVY_BIN:-$root/scripts/heavy}"
 dir=$(mktemp -d)
 sleep_pids=()
+run_groups=()
 cleanup() {
+  for pid in "${run_groups[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
@@ -131,7 +135,7 @@ flock 7
 "$heavy_bin" true 7>&- >"$dir/foreground" 2>&1 &
 foreground=$!
 sleep_pids+=("$foreground")
-await_output 'queued 1 of 1 waiting, slots used 1/1' "$dir/foreground"
+await_output 'estimated queue position: queued 1 of 1 waiting, slots used 1/1' "$dir/foreground"
 paths=$(timeout 3 "$heavy_bin" --detach demo bash -c '
   if read -r line; then exit 99; fi
   echo "detached payload"
@@ -169,5 +173,85 @@ status=0
 [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "untargeted Playwright run was not refused"
 "$heavy_bin" npx playwright test example.spec.ts >"$dir/playwright-targeted" 2>&1
 [ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-targeted" || fail "targeted Playwright run missed the test lane"
+
+# FINDING 1: queued cancellation must also stop the blocked flock helper.
+exec 7>"$HEAVY_DIR/queue-batch.lock"
+flock 7
+"$heavy_bin" --detach cancel-queued touch "$dir/cancel-queued.ran" 7>&- >/dev/null
+queued_pid=$(cat "$HEAVY_RUN_DIR/cancel-queued.pid")
+run_groups+=("$queued_pid")
+await_output 'estimated queue position:' "$HEAVY_RUN_DIR/cancel-queued.log"
+"$heavy_bin" --cancel cancel-queued
+status=0
+"$heavy_bin" --wait cancel-queued --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "queued cancellation returned $status, expected 143"
+exec 7>&-
+flock -w 3 "$HEAVY_DIR/queue-batch.lock" true || fail "queued cancellation left the queue locked"
+[ ! -e "$dir/cancel-queued.ran" ] || fail "cancelled queued payload started"
+unset 'run_groups[-1]'
+echo "cancel-queued: PASS"
+
+# A TERM to the advertised PID must also stop grandchildren and release the slot.
+"$heavy_bin" --detach cancel-running bash -c '
+  sleep 30 &
+  echo "$!" > "$1"
+  wait
+' bash "$dir/leaf.pid" >/dev/null
+running_pid=$(cat "$HEAVY_RUN_DIR/cancel-running.pid")
+run_groups+=("$running_pid")
+await_output '^[0-9]+$' "$dir/leaf.pid"
+kill -TERM "$running_pid"
+status=0
+"$heavy_bin" --wait cancel-running --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "running cancellation returned $status, expected 143"
+leaf_state=$(ps -o stat= -p "$(cat "$dir/leaf.pid")" || true)
+[[ -z "$leaf_state" || "$leaf_state" == Z* ]] || fail "cancelled payload grandchild still running"
+flock -n "$HEAVY_DIR/batch1" true || fail "running cancellation left the batch slot locked"
+unset 'run_groups[-1]'
+echo "cancel-running: PASS"
+
+# FINDING 2: option values do not count as selectors, but -g does.
+rm "$TESTMARK"
+for option in --config --reporter --project; do
+  status=0
+  "$heavy_bin" npx playwright test "$option" tests/playwright.config.ts >"$dir/playwright-option" 2>&1 || status=$?
+  [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "Playwright $option value counted as a target"
+done
+"$heavy_bin" npx playwright test --config tests/playwright.config.ts -g checkout >"$dir/playwright-grep" 2>&1 ||
+  fail "Playwright -g checkout was refused"
+[ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-grep" || fail "Playwright -g missed the test lane"
+echo "playwright-option-selectors: PASS"
+
+# FINDING 3: an old rc alone must prevent a new generation.
+"$heavy_bin" --detach previous false >/dev/null
+status=0
+"$heavy_bin" --wait previous --max 4 || status=$?
+[ "$status" -eq 1 ] && [ "$(cat "$HEAVY_RUN_DIR/previous.rc")" = 1 ] ||
+  fail "previous command did not record exit code 1"
+rm "$HEAVY_RUN_DIR"/previous.{pid,log,identity,status}
+status=0
+"$heavy_bin" --detach previous true >"$dir/stale-state" 2>&1 || status=$?
+[ "$status" -eq 1 ] && [ ! -e "$HEAVY_RUN_DIR/previous.pid" ] &&
+  grep -q 'state already exists' "$dir/stale-state" || fail "detach accepted a stale rc"
+echo "stale-run-state: PASS"
+
+# FINDING 4: simulate PID reuse by pointing at a real live session leader
+# with the wrong start time in the recorded identity.
+"$heavy_bin" --detach identity-donor sleep 30 >/dev/null
+donor_pid=$(cat "$HEAVY_RUN_DIR/identity-donor.pid")
+run_groups+=("$donor_pid")
+printf '%s\n' "$donor_pid" > "$HEAVY_RUN_DIR/recycled.pid"
+read -r boot_id start < "$HEAVY_RUN_DIR/identity-donor.identity"
+printf '%s %s\n' "$boot_id" "$((start + 1))" > "$HEAVY_RUN_DIR/recycled.identity"
+status=0
+"$heavy_bin" --wait recycled --max 0 >"$dir/identity-result" 2>&1 || status=$?
+[ "$status" -eq 1 ] && grep -q 'exited without an exit code' "$dir/identity-result" ||
+  fail "wait accepted a recycled PID"
+"$heavy_bin" --cancel identity-donor
+status=0
+"$heavy_bin" --wait identity-donor --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "identity fixture did not cancel"
+unset 'run_groups[-1]'
+echo "recycled-run-pid: PASS"
 
 echo "heavy-test: PASS"

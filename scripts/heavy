@@ -6,8 +6,8 @@
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
 # Targeted test runs: at most HEAVY_SLOTS (default 3) at once host-wide; every other command (batches, audits,
-# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19; waiters queue fairly per lane
-# (one waiter polls for a free slot at a time, so the longest waiter goes next). No kills.
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19. One waiter per lane polls
+# for a free slot at a time. The kernel does not guarantee waiter order.
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
@@ -16,21 +16,64 @@ usage() {
 usage: heavy <command...>
        heavy --detach <name> <command...>
        heavy --wait <name> [--max <seconds>]
+       heavy --cancel <name>
        heavy --help | -h
 
 Detached runs save <name>.log, <name>.pid and <name>.rc under
 $HEAVY_RUN_DIR (default ${XDG_CACHE_HOME:-~/.cache}/heavy-runs).
 Use a fresh name for each run. --wait returns the command's exit code,
 or 124 if the run is still pending after the time limit (default 280s).
+--cancel sends TERM to the run group. A cancelled run returns 143.
 EOF
 }
 
 usage_error() { usage >&2; exit 64; }
 
+# /proc/<pid>/stat starts with PID and a parenthesized command name, which
+# can contain spaces or parentheses. After stripping it, field 3 is index 0.
+run_identity() {
+  local pid=$1 stat boot_id
+  local -a fields
+  { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
+  read -ra fields <<< "${stat##*) }"
+  [[ ${fields[0]:-} != [ZX] && ${fields[2]:-} == "$pid" &&
+     ${fields[3]:-} == "$pid" && -n ${fields[19]:-} ]] || return 1
+  read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
+  printf '%s %s\n' "$boot_id" "${fields[19]}"
+}
+
+live_run() {
+  local identity
+  { read -r identity < "$run.identity"; } 2>/dev/null &&
+    [ -n "$identity" ] && [ "$(run_identity "$pid")" = "$identity" ]
+}
+
+cancel_detached() {
+  # Forward a TERM sent to the published PID to all members of its group.
+  trap '' TERM
+  kill -TERM -- "-$$"
+  if [ -n "${child:-}" ]; then wait "$child"; fi
+  if [ -n "${locker:-}" ]; then wait "$locker"; fi
+  exit 143
+}
+
+detached=0
 progress="${HEAVY_PROGRESS:-60}"
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  --detach|--wait)
+  --detached-run)
+    detached=1
+    run=$2
+    shift 2
+    identity=$(run_identity "$$") || exit 1
+    trap 'rc=$?; exec 8>&- 9>&-; printf "%s\n" "$rc" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"' EXIT
+    trap cancel_detached TERM
+    export HEAVY_STATUS_FILE="$run.status"
+    printf '%s\n' "$identity" > "$run.identity" &&
+      printf '%s\n' "$$" > "$run.pid.tmp" &&
+      mv -f -- "$run.pid.tmp" "$run.pid" || exit 1
+    ;;
+  --detach|--wait|--cancel)
     mode=$1
     name=${2:-}
     [[ "$name" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || usage_error
@@ -45,17 +88,18 @@ case "${1:-}" in
         echo "[heavy] cannot reserve $run.pid; choose a fresh run name" >&2
         exit 1
       fi
+      for suffix in log identity rc status pid.tmp rc.tmp status.tmp; do
+        if [[ -e "$run.$suffix" || -L "$run.$suffix" ]]; then
+          rm -f -- "$run.pid"
+          echo "[heavy] state already exists for $name; choose a fresh run name" >&2
+          exit 1
+        fi
+      done
       if ! (umask 077; : > "$run.log"); then
         rm -f -- "$run.pid"
         exit 1
       fi
-      setsid nohup bash -c '
-        run=$1; shift
-        printf "%s\n" "$$" > "$run.pid" || exit 1
-        export HEAVY_STATUS_FILE="$run.status"
-        "$@"
-        printf "%s\n" "$?" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"
-      ' bash "$run" "$script" "$@" </dev/null >>"$run.log" 2>&1 &
+      setsid --wait nohup "$script" --detached-run "$run" "$@" </dev/null >>"$run.log" 2>&1 &
       launcher=$!
       while [ ! -s "$run.pid" ]; do
         if ! kill -0 "$launcher" 2>/dev/null; then
@@ -70,6 +114,9 @@ case "${1:-}" in
       exit 0
     fi
 
+    if [ "$mode" = --cancel ]; then
+      [ $# -eq 0 ] || usage_error
+    fi
     max=280
     if [ $# -ne 0 ]; then
       [ $# -eq 2 ] && [ "$1" = --max ] && [[ "$2" =~ ^[0-9]{1,9}$ ]] || usage_error
@@ -83,13 +130,18 @@ case "${1:-}" in
     next_report=$SECONDS
     while :; do
       if [ -f "$run.rc" ]; then
+        [ "$mode" = --wait ] || exit 0
         read -r rc < "$run.rc"
         exit "$rc"
       fi
-      if ! kill -0 "$pid" 2>/dev/null; then
+      if ! live_run; then
         [ -f "$run.rc" ] && continue
         echo "[heavy] $name exited without an exit code; see $run.log" >&2
         exit 1
+      fi
+      if [ "$mode" = --cancel ]; then
+        kill -TERM -- "-$pid" || [ -f "$run.rc" ]
+        exit "$?"
       fi
       if [ "$SECONDS" -ge "$deadline" ]; then
         echo "[heavy] still running/queued, call --wait again"
@@ -116,10 +168,40 @@ save_status() {
   fi
 }
 
+# Consume values according to the Playwright test CLI. Unknown switches
+# fail closed so their values cannot accidentally authorize a full suite.
+playwright_has_target() {
+  local selected=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) break ;;
+      -g|--grep|-G|--grep-invert|--test-list)
+        [ $# -ge 2 ] || return 1
+        [ -z "$2" ] || selected=0
+        shift ;;
+      --grep=?*|--grep-invert=?*|--test-list=?*|-g?*|-G?*|--last-failed) selected=0 ;;
+      --project|--project=*)
+        # --project is variadic, including when its first value uses '='.
+        while [ $# -gt 1 ] && [[ $2 != -* ]]; do shift; done ;;
+      -c|-j|--add-reporter|--browser|--config|--global-timeout|--last-failed-file|--max-failures|--output|--repeat-each|--reporter|--retries|--run-agents|--shard|--test-list-invert|--timeout|--trace|--tsconfig|--ui-host|--ui-port|--update-source-method)
+        [ $# -ge 2 ] || return 1
+        shift ;;
+      --debug|--only-changed|--shuffle|-u|--update-snapshots)
+        # Optional values consume the next non-option argument.
+        if [ $# -gt 1 ] && [[ $2 != -* ]]; then shift; fi ;;
+      --*=*|-c?*|-j?*|--fail-on-flaky-tests|--forbid-only|--fully-parallel|--headed|--ignore-snapshots|--list|--no-deps|--pass-with-no-tests|--quiet|--ui|-x|-h|--help) ;;
+      -*) return 1 ;;
+      ?*) selected=0 ;;
+    esac
+    shift
+  done
+  return "$selected"
+}
+
 # Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
 is_test=0; has_target=0
 case " $* " in
-  *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npx playwright test"*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
+  *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
 esac
 # python -m unittest <module>: targeted. The bare suite, `discover` and anything inside a `bash -c` string stay batch.
 for i in $(seq 3 $#); do
@@ -127,18 +209,20 @@ for i in $(seq 3 $#); do
     case "${*:i:1}" in -*|discover) ;; *) is_test=1; has_target=1 ;; esac
   fi
 done
-if [ "$is_test" = 1 ]; then
-  prev_dd=0
+if [[ ${1##*/} == npx && ${2:-} == playwright && ${3:-} == test ]]; then
+  is_test=1
+  playwright_has_target "${@:4}" && has_target=1
+elif [ "$is_test" = 1 ]; then
   for a in "$@"; do
     case "$a" in
       --filter*|--filter=*|-k|-k*|-m|--testsuite*|--group*|--test-name*|--name*|--plain-name*|-t|--grep*) has_target=1 ;;
       *_test.dart|*Test.php|*.test.*|*.spec.*|test_*.py|*_test.py|*.py::*|test/*|tests/*|*/test/*|*/tests/*|*__tests__*) has_target=1 ;;
     esac
   done
-  if [ "$has_target" = 0 ]; then
-    echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
-    exit 64
-  fi
+fi
+if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
+  echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
+  exit 64
 fi
 
 args=("$@")
@@ -182,7 +266,7 @@ queue_status() {
       waiting++
       if ($6 == waiter) position = waiting
     }
-    END { printf "queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
+    END { printf "estimated queue position: queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
   ' /proc/locks)
   echo "[heavy] $message" >&2
   save_status "$message"
@@ -191,9 +275,11 @@ queue_status() {
 if ! flock -n 8; then
   flock 8 &
   locker=$!
-  trap 'kill "$locker" 2>/dev/null; exit 143' TERM
-  trap 'kill "$locker" 2>/dev/null; exit 130' INT
-  trap 'kill "$locker" 2>/dev/null; exit 129' HUP
+  if [ "$detached" = 0 ]; then
+    trap 'kill "$locker" 2>/dev/null; exit 143' TERM
+    trap 'kill "$locker" 2>/dev/null; exit 130' INT
+    trap 'kill "$locker" 2>/dev/null; exit 129' HUP
+  fi
   next_report=$SECONDS
   while kill -0 "$locker" 2>/dev/null; do
     sleep 1 8>&-
@@ -203,7 +289,8 @@ if ! flock -n 8; then
     fi
   done
   wait "$locker" || exit 1
-  trap - TERM INT HUP
+  unset locker
+  if [ "$detached" = 0 ]; then trap - TERM INT HUP; fi
 fi
 echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
 paused_said=0
@@ -233,7 +320,9 @@ while :; do
       # container, dev server) must not inherit the lock and hold the slot.
       nice -n 19 "${args[@]}" 9>&- <&0 &
       child=$!
-      trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+      if [ "$detached" = 0 ]; then
+        trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+      fi
       wait "$child"; rc=$?
       while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
       exit "$rc"
