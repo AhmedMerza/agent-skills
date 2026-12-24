@@ -14,7 +14,7 @@
 //   web tap X Y               click (a touch tap on mobile/tablet profiles)
 //   web hold X Y              press and hold ~0.9s
 //   web swipe X1 Y1 X2 Y2     scroll like droid.sh: swipe up (high Y -> low Y) scrolls down
-//   web scroll down|up        scroll most of one screen
+//   web scroll down|up [X Y]  scroll most of one screen at a point (viewport centre by default)
 //   web type "text"           type into the focused field (any language)
 //   web key back|enter|tab|del|esc     back = the browser's Back button
 //   web key ctrl+v | ctrl+] | t          any key or combo (ctrl/shift/alt/cmd + key)
@@ -193,11 +193,19 @@ async function serve(startProfile) {
       await settle(); return ''
     },
     swipe: async ([x1, y1, x2, y2]) => {
-      await page.mouse.move(px(x1), px(y1)); await page.mouse.wheel(px(x1) - px(x2), px(y1) - px(y2)); await page.waitForTimeout(400); return ''
+      const x = px(x1), y = px(y1), xDistance = x - px(x2), yDistance = y - px(y2)
+      if (profile.hasTouch) await cdp.send('Input.synthesizeScrollGesture', { x, y, xDistance: -xDistance, yDistance: -yDistance, gestureSourceType: 'touch' })
+      else { await page.mouse.move(x, y); await page.mouse.wheel(xDistance, yDistance) }
+      await page.waitForTimeout(400); return ''
     },
-    scroll: async ([dir]) => {
+    scroll: async ([dir, rawX, rawY]) => {
       const h = page.viewportSize().height * 0.8
-      await page.mouse.wheel(0, dir === 'up' ? -h : h); await page.waitForTimeout(400); return ''
+      const x = rawX === undefined ? page.viewportSize().width / 2 : px(rawX)
+      const y = rawY === undefined ? page.viewportSize().height / 2 : px(rawY)
+      const yDistance = dir === 'up' ? -h : h
+      if (profile.hasTouch) await cdp.send('Input.synthesizeScrollGesture', { x, y, yDistance: -yDistance, gestureSourceType: 'touch' })
+      else { await page.mouse.move(x, y); await page.mouse.wheel(0, yDistance) }
+      await page.waitForTimeout(400); return ''
     },
     type: async ([text]) => { await page.keyboard.type(text, { delay: 30 }); return '' },
     key: async ([k]) => {

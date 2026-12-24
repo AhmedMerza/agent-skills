@@ -1,0 +1,27 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Touch scroll proof</title>
+<style>
+  body { min-height: 5000px; margin: 0; font: 20px system-ui; touch-action: pan-y; }
+  main { padding: 24px; }
+  .overlay { position: fixed; inset: 0 0 0 auto; z-index: 2; width: 260px; overflow: auto; background: #fff; border-left: 2px solid #333; pointer-events: none; }
+  .list { pointer-events: auto; height: auto; }
+  .list { height: 100%; overflow: auto; padding: 16px; box-sizing: border-box; touch-action: pan-y; }
+  .row { height: 90px; border-bottom: 1px solid #aaa; }
+  [role=status] { position: fixed; left: 8px; top: 8px; z-index: 2; background: #ffd; }
+</style>
+<div role="status" id="page-status">page scroll 0</div>
+<main><h1>Long page</h1><p>Page content below the fixed menu.</p></main>
+<aside class="overlay" aria-label="Open menu"><div class="list" id="menu-list" aria-label="Scrollable menu">
+  <div role="status" id="list-status">menu scroll 0</div>
+  <div class="row">Menu item 1</div><div class="row">Menu item 2</div><div class="row">Menu item 3</div>
+  <div class="row">Menu item 4</div><div class="row">Menu item 5</div><div class="row">Menu item 6</div>
+  <div class="row">Menu item 7</div><div class="row">Menu item 8</div><div class="row">Menu item 9</div>
+  <div class="row">Menu item 10</div><div class="row">Menu item 11</div><div class="row">Menu item 12</div>
+</div></aside>
+<script>
+  const page = document.querySelector('#page-status'), list = document.querySelector('#menu-list'), menu = document.querySelector('#list-status')
+  addEventListener('scroll', () => page.textContent = `page scroll ${scrollY}`)
+  list.addEventListener('scroll', () => menu.textContent = `menu scroll ${list.scrollTop}`)
+  document.querySelector('.overlay').addEventListener('scroll', e => menu.textContent = `menu scroll ${e.currentTarget.scrollTop}`)
+</script>
