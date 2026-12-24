@@ -56,6 +56,8 @@ Attack the finished code as an adversary who wants it to fail in production:
 - **Concurrency & ordering** — two requests at once, the row that changed between read and write, the job that runs before its dependency.
 - **Did fixing X break Y?** — the regression the change introduces. What used to work that this now touches?
 - **Failure modes** — external call times out, transaction rolls back, cache is stale, queue worker holds old code (needs restart?).
+- **Every state × every size** (UI, widgets) — the failed, out-of-date, signed-out and demo states at each size the surface can get (foldable cover and inner screens included), not only the happy one; and **time**: data from yesterday seen just after midnight, figures shown under another source's timestamp. A state you did not produce is listed as unchecked, never assumed fine.
+- **Silent failure** — a background job or fetch that catches and drops its error leaves a "Couldn't update" no one can explain; no logged reason is a finding.
 Name the *specific* input and the *specific* line it breaks at — not "consider edge cases."
 
 ### 3. Correctness of approach — is this even the right fix?
