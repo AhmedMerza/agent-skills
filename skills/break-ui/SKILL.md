@@ -1,6 +1,6 @@
 ---
 name: break-ui
-description: Try to break a component or screen with realistic worst-case data — long Arabic and English names, unbreakable SKUs and emails, missing fields, zero/one/huge counts, missing prices, mixed-direction text, extreme numbers — and report every break with its cause and fix. For Vue 3 / Vuetify / Inertia and Flutter, bilingual en/ar. Use on your own, without being asked, after building or changing a component that renders data from users, vendors, or an API (cards, rows, lists, tables, headers, badges), before committing; also when /ship-check's UI step calls it, or when the user asks to stress-test, break, or find edge cases in a UI. Not for visual taste (ui-polish), motion (animate), or flow friction (ux-audit). Adapted from Emil Kowalski's break-ui (MIT).
+description: Try to break a component or screen with realistic worst-case data — long Arabic and English names, unbreakable SKUs and emails, missing fields, zero/one/huge counts, missing prices, mixed-direction text, extreme numbers — and report every break with its cause and fix. For Vue 3 / Vuetify / Inertia and Flutter, bilingual en/ar. Use on your own, without being asked, after building or changing a component that renders data from users, vendors, or an API (cards, rows, lists, tables, headers, badges, home-screen widgets), before committing — in every state it can be in (loading, empty, failed, out of date, signed out, after midnight) at every size it can get; also when /ship-check's UI step calls it, or when the user asks to stress-test, break, or find edge cases in a UI. Not for visual taste (ui-polish), motion (animate), or flow friction (ux-audit). Adapted from Emil Kowalski's break-ui (MIT).
 ---
 
 # Break UI
@@ -61,6 +61,9 @@ Look for each signature below:
 - at the component's **real container width** (a 2-column phone grid is ~150px per card), then 320px and the widest layout;
 - at **200% zoom** / large OS text scale (Flutter: `textScaler` 2.0);
 - in **Arabic / RTL** and **dark mode** if the product has them;
+- in **every state the surface can be in**, not only the loaded one: loading, empty, failed ("Couldn't update"), out of date / stale, signed out or token refused, demo, and **just after a period boundary** (midnight, a new week, month or payroll period). Each state at each width above. A layout checked only in its happy state is unchecked: the break usually lives in the state that adds a warning, a badge or a longer word;
+- at **every size the platform can hand it**. Home-screen widgets: each launcher size the widget allows, on a foldable's cover **and** inner screen, with the longest warning text in each language. Read the real size from the device (`dumpsys appwidget`, `LocalSize`, the iOS family) rather than from the design;
+- with **time as a value**: data fetched yesterday seen today (23:50 → 00:10), a clock set back, another time zone. A figure that comes from one source must carry that source's own time: a fresh "Updated" over older data is a break, not a detail;
 - **count vs list**: for every count, KPI or chip count, open what it opens and compare totals under the worst-case filters (empty, one, a filter that excludes everything, a period boundary, soft-deleted or archived members, members on page 2+). A count that opens nothing, a list that shows a different number, or a drawer that only filters the loaded page is a break. Cause is usually two queries (aggregate and list) that drifted; fix by building both from one scope (see `ui-polish/reference/data-for-visuals.md` rule 11).
 
 #### Failure signatures — web (Vue / Vuetify / CSS)
@@ -102,6 +105,15 @@ Look for each signature below:
 | Grey box or exception for a missing image | No `errorBuilder` | `errorBuilder` with a placeholder of the same size |
 | Jank on long lists | `Column` of all items | `ListView.builder` / `SliverList` |
 
+#### Failure signatures — home-screen widgets (Glance / RemoteViews, WidgetKit)
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| A warning pill ("Couldn't update", "Out of date") pushes ↻ or another action out of the widget, only on the small size | Header row where only a spacer flexes; the pill takes its full width | Give the variable side the weight (Glance `defaultWeight()`), leave the action unweighted so it is measured first; pill text `maxLines = 1` with ellipsis; tighter padding on the small size. Check the failed state, not just the normal one |
+| Yesterday's figures shown as today's after midnight, without "Out of date" | Staleness is only "older than N minutes"; no day boundary; or data from an older source shown under a newer fetch time | Stale also when fetched on an earlier local day; each figure keeps its own fetch time; redraw (and fetch) just past midnight |
+| "Couldn't update" with no way to say why | The background fetch swallows every error | Log the call and the HTTP status or exception (never the token); a failure you cannot explain from the device is a finding |
+| Widget looks right in the editor preview, wrong on the owner's launcher | Design sizes assumed; OEM launcher (MagicOS, One UI, HyperOS) gives other dp | Test on the real device and launcher, each size the widget offers |
+
 #### Truncate, wrap, or clamp — decide per field
 
 - **Wrap** what identifies the thing in a detail view.
@@ -110,7 +122,7 @@ Look for each signature below:
 - **Truncate in the middle** when items differ at the end (file names, SKUs sharing a prefix).
 - **Never truncate** prices, totals, dates, quantities — anything the user compares.
 
-**Done when:** every applicable catalog row was tried, every width/environment above checked, and every break has a signature, cause and fix.
+**Done when:** every applicable catalog row was tried, every width/environment **and every state × size** above checked, the period boundary tried, and every break has a signature, cause and fix. List the states you could not produce, and why, in Part 3.
 
 ### 4. Report and stop
 
