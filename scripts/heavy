@@ -11,12 +11,115 @@
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
-[ $# -gt 0 ] || { echo "usage: heavy <command...>" >&2; exit 64; }
+usage() {
+  cat <<'EOF'
+usage: heavy <command...>
+       heavy --detach <name> <command...>
+       heavy --wait <name> [--max <seconds>]
+       heavy --help | -h
+
+Detached runs save <name>.log, <name>.pid and <name>.rc under
+$HEAVY_RUN_DIR (default ${XDG_CACHE_HOME:-~/.cache}/heavy-runs).
+Use a fresh name for each run. --wait returns the command's exit code,
+or 124 if the run is still pending after the time limit (default 280s).
+EOF
+}
+
+usage_error() { usage >&2; exit 64; }
+
+progress="${HEAVY_PROGRESS:-60}"
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --detach|--wait)
+    mode=$1
+    name=${2:-}
+    [[ "$name" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || usage_error
+    shift 2
+    run_dir=${HEAVY_RUN_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/heavy-runs}
+    run=$run_dir/$name
+    if [ "$mode" = --detach ]; then
+      [ $# -gt 0 ] || usage_error
+      (umask 077; mkdir -p -- "$run_dir") || exit 1
+      script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
+      if ! (umask 077; set -C; : > "$run.pid") 2>/dev/null; then
+        echo "[heavy] cannot reserve $run.pid; choose a fresh run name" >&2
+        exit 1
+      fi
+      if ! (umask 077; : > "$run.log"); then
+        rm -f -- "$run.pid"
+        exit 1
+      fi
+      setsid nohup bash -c '
+        run=$1; shift
+        printf "%s\n" "$$" > "$run.pid" || exit 1
+        export HEAVY_STATUS_FILE="$run.status"
+        "$@"
+        printf "%s\n" "$?" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"
+      ' bash "$run" "$script" "$@" </dev/null >>"$run.log" 2>&1 &
+      launcher=$!
+      while [ ! -s "$run.pid" ]; do
+        if ! kill -0 "$launcher" 2>/dev/null; then
+          [ -s "$run.pid" ] && break
+          rm -f -- "$run.pid"
+          echo "[heavy] could not detach $name; see $run.log" >&2
+          exit 1
+        fi
+        sleep 0.05
+      done
+      printf 'log: %s\npid: %s\nrc:  %s\n' "$run.log" "$run.pid" "$run.rc"
+      exit 0
+    fi
+
+    max=280
+    if [ $# -ne 0 ]; then
+      [ $# -eq 2 ] && [ "$1" = --max ] && [[ "$2" =~ ^[0-9]{1,9}$ ]] || usage_error
+      max=$((10#$2))
+    fi
+    if ! { read -r pid < "$run.pid"; } 2>/dev/null || ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "[heavy] no detached run named $name" >&2
+      exit 1
+    fi
+    deadline=$((SECONDS + max))
+    next_report=$SECONDS
+    while :; do
+      if [ -f "$run.rc" ]; then
+        read -r rc < "$run.rc"
+        exit "$rc"
+      fi
+      if ! kill -0 "$pid" 2>/dev/null; then
+        [ -f "$run.rc" ] && continue
+        echo "[heavy] $name exited without an exit code; see $run.log" >&2
+        exit 1
+      fi
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "[heavy] still running/queued, call --wait again"
+        exit 124
+      fi
+      if [ "$SECONDS" -ge "$next_report" ] && [ -f "$run.status" ]; then
+        read -r status < "$run.status"
+        case "$status" in
+          started\ *) echo "[heavy] running for $(($(date +%s) - ${status#started }))s" ;;
+          *) echo "[heavy] $status" ;;
+        esac
+        next_report=$((SECONDS + progress))
+      fi
+      sleep 1
+    done
+    ;;
+esac
+[ $# -gt 0 ] || usage_error
+
+save_status() {
+  if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+    printf '%s\n' "$1" > "$HEAVY_STATUS_FILE.tmp" &&
+      mv -f -- "$HEAVY_STATUS_FILE.tmp" "$HEAVY_STATUS_FILE"
+  fi
+}
 
 # Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
 is_test=0; has_target=0
 case " $* " in
-  *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
+  *"flutter test"*|*"artisan test"*|*phpunit*|*"/pest "*|*" pest "*|*pytest*|*py.test*|*" npx playwright test"*|*" npm test"*|*" npm run test"*|*" pnpm test"*|*" pnpm run test"*|*" yarn test"*|*vitest*|*" jest "*|*"/jest "*) is_test=1 ;;
 esac
 # python -m unittest <module>: targeted. The bare suite, `discover` and anything inside a `bash -c` string stay batch.
 for i in $(seq 3 $#); do
@@ -55,20 +158,77 @@ else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-1}";
 poll="${HEAVY_POLL:-5}"
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
 exec 8>"$dir/$qlock"
-flock 8   # wait our turn in the queue
+# Use the kernel's existing flock queue for both ordering and progress.
+queue_status() {
+  local waiter=$1 device inode major minor device_key slot slot_keys= message
+  read -r device inode < <(stat -Lc '%d %i' -- "$dir/$qlock")
+  # Decode Linux dev_t for the device:inode keys in /proc/locks.
+  major=$(((device >> 8) & 0xfff))
+  minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
+  printf -v device_key '%02x:%02x' "$major" "$minor"
+  for ((slot = 1; slot <= n; slot++)); do
+    if [ -e "$dir/$pre$slot" ]; then
+      slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
+    fi
+  done
+  message=$(awk -v queue="$device_key:$inode" -v waiter="$waiter" -v slots="${slot_keys:-}" -v cap="$n" '
+    BEGIN {
+      position = waiting = 1
+      count = split(slots, keys)
+      for (i = 1; i <= count; i++) slot[keys[i]] = 1
+    }
+    $2 == "FLOCK" && $6 in slot { used++ }
+    $2 == "->" && $3 == "FLOCK" && $7 == queue {
+      waiting++
+      if ($6 == waiter) position = waiting
+    }
+    END { printf "queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
+  ' /proc/locks)
+  echo "[heavy] $message" >&2
+  save_status "$message"
+}
+
+if ! flock -n 8; then
+  flock 8 &
+  locker=$!
+  trap 'kill "$locker" 2>/dev/null; exit 143' TERM
+  trap 'kill "$locker" 2>/dev/null; exit 130' INT
+  trap 'kill "$locker" 2>/dev/null; exit 129' HUP
+  next_report=$SECONDS
+  while kill -0 "$locker" 2>/dev/null; do
+    sleep 1 8>&-
+    if [ "$SECONDS" -ge "$next_report" ] && kill -0 "$locker" 2>/dev/null; then
+      queue_status "$locker"
+      next_report=$((SECONDS + progress))
+    fi
+  done
+  wait "$locker" || exit 1
+  trap - TERM INT HUP
+fi
 echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
 paused_said=0
+next_report=$SECONDS
+report_if_due() {
+  if [ "$SECONDS" -ge "$next_report" ]; then
+    queue_status 0
+    next_report=$((SECONDS + progress))
+  fi
+}
 while :; do
   # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
   if [ -e "$dir/PAUSE" ]; then
     [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
-    sleep "$poll"; continue
+    report_if_due
+    sleep "$poll" 8>&-; continue
   fi
   for s in $(seq 1 "$n"); do
     exec 9>"$dir/$pre$s"
     if flock -n 9; then
       echo "[heavy] $lane slot $s/$n acquired $(date +%T)" >&2
       exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
+      if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+        save_status "started $(date +%s)"
+      fi
       # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
       # container, dev server) must not inherit the lock and hold the slot.
       nice -n 19 "${args[@]}" 9>&- <&0 &
@@ -80,5 +240,6 @@ while :; do
     fi
     exec 9>&-
   done
-  sleep "$poll"
+  report_if_due
+  sleep "$poll" 8>&-
 done

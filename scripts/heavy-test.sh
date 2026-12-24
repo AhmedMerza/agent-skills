@@ -9,6 +9,10 @@ cleanup() {
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
+  if [ -s "$dir/runs/demo.pid" ]; then
+    exec 7>&-
+    HEAVY_RUN_DIR="$dir/runs" "$heavy_bin" --wait demo --max 10 >/dev/null 2>&1 || true
+  fi
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -97,5 +101,73 @@ rm "$pd/PAUSE"
 for _ in $(seq 1 10); do [ -e "$ps_mark" ] && break; sleep 0.5; done
 [ -e "$ps_mark" ] || { echo "did not start after PAUSE removed" >&2; exit 1; }
 wait "$pp" 2>/dev/null
+
+fail() { echo "$*" >&2; exit 1; }
+await_output() {
+  local pattern=$1 file=$2
+  for _ in $(seq 1 60); do
+    grep -Eq "$pattern" "$file" 2>/dev/null && return
+    sleep 0.1
+  done
+  cat "$file" >&2
+  fail "missing '$pattern' in $file"
+}
+
+# Both help aliases must return while PAUSE is set and never create a queue lock.
+export HEAVY_DIR="$dir/new-slots" HEAVY_RUN_DIR="$dir/runs"
+export HEAVY_BATCH_SLOTS=1 HEAVY_POLL=1 HEAVY_PROGRESS=1
+mkdir "$HEAVY_DIR"
+touch "$HEAVY_DIR/PAUSE"
+for flag in --help -h; do
+  output=$(timeout 2 "$heavy_bin" "$flag") || fail "$flag did not return"
+  [[ "$output" == *'usage: heavy'* ]] || fail "$flag did not print usage"
+done
+[ ! -e "$HEAVY_DIR/queue-batch.lock" ] || fail "help used the batch queue"
+rm "$HEAVY_DIR/PAUSE"
+
+# Hold the only slot and queue a foreground run ahead of a detached run.
+exec 7>"$HEAVY_DIR/batch1"
+flock 7
+"$heavy_bin" true 7>&- >"$dir/foreground" 2>&1 &
+foreground=$!
+sleep_pids+=("$foreground")
+await_output 'queued 1 of 1 waiting, slots used 1/1' "$dir/foreground"
+paths=$(timeout 3 "$heavy_bin" --detach demo bash -c '
+  if read -r line; then exit 99; fi
+  echo "detached payload"
+  sleep 3
+  exit 7
+' 7>&- <<< 'unexpected stdin') || fail "detach did not return while the slot was held"
+for suffix in log pid rc; do
+  [[ "$paths" == *"$HEAVY_RUN_DIR/demo.$suffix"* ]] || fail "detach omitted the .$suffix path"
+done
+[ -s "$HEAVY_RUN_DIR/demo.pid" ] || fail "detach did not record a PID"
+await_output 'queued 2 of 2 waiting, slots used 1/1' "$HEAVY_RUN_DIR/demo.log"
+await_output 'queued 1 of 2 waiting, slots used 1/1' "$dir/foreground"
+status=0
+"$heavy_bin" --wait demo --max 2 >"$dir/wait-queued" || status=$?
+[ "$status" -eq 124 ] || fail "queued wait returned $status, expected 124"
+grep -Eq 'queued 2 of 2 waiting, slots used 1/1' "$dir/wait-queued" || fail "wait did not show queue position"
+grep -Eq 'still running/queued, call --wait again' "$dir/wait-queued" || fail "wait omitted retry message"
+[ ! -e "$HEAVY_RUN_DIR/demo.rc" ] || fail "detached command bypassed the slot"
+flock -u 7
+exec 7>&-
+wait "$foreground"
+status=0
+"$heavy_bin" --wait demo >"$dir/wait-running" || status=$?
+[ "$status" -eq 7 ] || fail "finished wait returned $status, expected 7"
+[ "$(cat "$HEAVY_RUN_DIR/demo.rc")" = 7 ] || fail "detach did not record command exit code"
+grep -Eq 'running for [0-9]+s' "$dir/wait-running" || fail "wait did not show running time"
+grep -Eq 'detached payload' "$HEAVY_RUN_DIR/demo.log" || fail "detach did not capture command output"
+
+# Playwright uses the test lane and refuses a full suite without invoking npx.
+printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+chmod +x "$dir/bin/npx"
+export PATH="$dir/bin:$PATH" TESTMARK="$dir/playwright.ran"
+status=0
+"$heavy_bin" npx playwright test >"$dir/playwright-full" 2>&1 || status=$?
+[ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "untargeted Playwright run was not refused"
+"$heavy_bin" npx playwright test example.spec.ts >"$dir/playwright-targeted" 2>&1
+[ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-targeted" || fail "targeted Playwright run missed the test lane"
 
 echo "heavy-test: PASS"
