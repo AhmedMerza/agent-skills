@@ -195,14 +195,15 @@ def restore_one():
     return f'{i}->{old}'
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
-if st['hlo'] >= 2 and not st['disk_low'] and st['heavy_paused']:
+if st['hlo'] >= 2 and not st['disk_low'] and (st['heavy_paused'] or os.path.exists(HEAVY_PAUSE)):
     # own release for the heavy pause (not tied to the paused-runner list, which drains one per run)
+    orphaned = not st['heavy_paused']
     try:
         os.remove(HEAVY_PAUSE)
     except FileNotFoundError: pass
     except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
     st['heavy_paused'] = False
-    alert(f'load {load} < {HRES:g} twice: heavy slots resumed (runner limits still lowered: {st["limits"]}, paused: {st["paused"]})')
+    alert(f'load {load} < {HRES:g} twice: ' + ('orphaned pause file removed; ' if orphaned else '') + f'heavy slots resumed (runner limits still lowered: {st["limits"]}, paused: {st["paused"]})')
 if st['hi'] >= 2 or st['disk_low']:
     # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
     try:
