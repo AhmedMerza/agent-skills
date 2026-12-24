@@ -68,24 +68,64 @@ playwright_regressions() {
   fi
 }
 
+playwright_effective_target() {
+  local regression=$1 status=0
+  local -a command
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+  chmod +x "$dir/bin/npx"
+  export PATH="$dir/bin:$PATH" TESTMARK="$dir/$regression.ran"
+
+  case "$regression" in
+    playwright-last-grep)
+      command=(npx --offline playwright test)
+      "$heavy_bin" "${command[@]}" --grep apple >"$dir/playwright-effective" 2>&1 ||
+        fail "Playwright with a nonempty grep was refused"
+      grep -q 'test slot' "$dir/playwright-effective" || fail "Playwright grep missed the test lane"
+      rm "$TESTMARK"
+      command+=(--grep apple --grep '')
+      ;;
+    playwright-versioned)
+      command=(npx --offline playwright@1.53.1 test)
+      ;;
+  esac
+  "$heavy_bin" "${command[@]}" >"$dir/playwright-effective" 2>&1 || status=$?
+  [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] ||
+    fail "$regression allowed the full suite to reach npx (exit $status)"
+  if [ "$regression" = playwright-last-grep ]; then
+    status=0
+    "$heavy_bin" npx playwright test -gapple --grep= >"$dir/playwright-effective" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] ||
+      fail "an empty --grep= did not override an attached -g value (exit $status)"
+  fi
+  "$heavy_bin" "${command[@]}" tests/a.spec.ts >"$dir/playwright-effective" 2>&1 &&
+    [ -e "$TESTMARK" ] && grep -q 'test slot' "$dir/playwright-effective" ||
+    fail "$regression refused an explicitly targeted spec"
+  echo "$regression: PASS"
+}
+
 cancel_ignoring_term() {
-  local pid status=0 child_state
-  "$heavy_bin" --detach cancel-ignoring-term bash -c '
+  local mode=${1:-cancel} pid status=0 child_state
+  "$heavy_bin" --detach "$mode-ignoring-term" bash -c '
     trap "" TERM
     echo "$$" > "$1"
     exec sleep 30
   ' bash "$dir/ignoring.pid" >/dev/null || fail "could not detach TERM-ignoring fixture"
-  pid=$(cat "$HEAVY_RUN_DIR/cancel-ignoring-term.pid")
+  pid=$(cat "$HEAVY_RUN_DIR/$mode-ignoring-term.pid")
   run_groups+=("$pid")
   await_output '^[0-9]+$' "$dir/ignoring.pid"
-  timeout 14 "$heavy_bin" --cancel cancel-ignoring-term || fail "cancel did not return after escalating"
-  "$heavy_bin" --wait cancel-ignoring-term --max 1 || status=$?
+  if [ "$mode" = direct-term ]; then
+    kill -TERM "$pid" || fail "could not signal the published PID"
+  else
+    timeout 14 "$heavy_bin" --cancel cancel-ignoring-term || fail "cancel did not return after escalating"
+  fi
+  "$heavy_bin" --wait "$mode-ignoring-term" --max 12 || status=$?
   flock -n "$HEAVY_DIR/batch1" true || fail "TERM-ignoring payload left the batch slot locked (wait exit $status)"
   [ "$status" -eq 143 ] || fail "TERM-ignoring cancellation returned $status, expected 143"
   child_state=$(ps -o stat= -p "$(cat "$dir/ignoring.pid")" || true)
   [[ -z "$child_state" || "$child_state" == Z* ]] || fail "TERM-ignoring payload still running"
   unset 'run_groups[-1]'
-  echo "cancel-ignoring-term: PASS"
+  echo "$mode-ignoring-term: PASS"
 }
 
 # Allow a single regression to be run against a deliberately reverted fix.
@@ -93,7 +133,9 @@ export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1
 case "${1:-}" in
   playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
+  playwright-last-grep|playwright-versioned) playwright_effective_target "$1"; exit ;;
   cancel-ignoring-term) cancel_ignoring_term; exit ;;
+  direct-term-ignoring-term) cancel_ignoring_term direct-term; exit ;;
   "") ;;
   *) fail "unknown regression: $1" ;;
 esac
@@ -316,6 +358,9 @@ unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
 playwright_regressions
+playwright_effective_target playwright-last-grep
+playwright_effective_target playwright-versioned
 cancel_ignoring_term
+cancel_ignoring_term direct-term
 
 echo "heavy-test: PASS"

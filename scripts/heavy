@@ -49,40 +49,35 @@ live_run() {
     [ -n "$identity" ] && [ "$(run_identity "$pid")" = "$identity" ]
 }
 
-# The supervisor can exit before a TERM-ignoring grandchild. Check the
-# whole process group and ignore zombies, which cannot hold a slot.
+# The watchdog runs in its own session so it survives a KILL of the run group.
+# Zombies cannot hold slots or keep running payload code.
 live_group() {
-  ps -s "$pid" -o pgid=,stat= | awk -v group="$pid" '
-    $1 == group && $2 !~ /^[ZX]/ { live = 1 }
+  ps -s "$pid" -o pid=,pgid=,stat= | awk -v group="$pid" -v exclude="${1:-}" '
+    $2 == group && $1 != exclude && $3 !~ /^[ZX]/ { live = 1 }
     END { exit !live }
   '
 }
 
-cancel_run() {
-  kill -TERM -- "-$pid" || { [ -f "$run.rc" ]; return; }
+finish_cancel() {
   local grace=$((SECONDS + 10))
-  while live_group; do
+  while live_group "$pid"; do
     if [ "$SECONDS" -ge "$grace" ]; then
-      kill -KILL -- "-$pid" 2>/dev/null || ! live_group || return 1
-      # The supervisor cannot run its EXIT trap after KILL.
-      while live_run; do sleep 0.05; done
-      if [ ! -f "$run.rc" ]; then
-        (umask 077; printf '143\n' > "$run.rc.tmp") &&
-          mv -f -- "$run.rc.tmp" "$run.rc" || [ -f "$run.rc" ] || return 1
-      fi
-      return 0
+      kill -KILL -- "-$pid" 2>/dev/null || ! live_group "$pid" || return 1
+      while live_group; do sleep 0.05; done
+      # KILL bypasses the supervisor's EXIT trap.
+      (umask 077; printf '143\n' > "$run.rc.tmp") &&
+        mv -f -- "$run.rc.tmp" "$run.rc"
+      return
     fi
     sleep 0.1
   done
-  return 0
 }
 
 cancel_detached() {
-  # Forward a TERM sent to the published PID to all members of its group.
   trap '' TERM
   kill -TERM -- "-$$"
-  if [ -n "${child:-}" ]; then wait "$child"; fi
-  if [ -n "${locker:-}" ]; then wait "$locker"; fi
+  # Drop inherited lock descriptors in the watchdog.
+  setsid --wait "$script" --finish-cancel "$run" "$$" 8>&- 9>&-
   exit 143
 }
 
@@ -90,10 +85,17 @@ detached=0
 progress="${HEAVY_PROGRESS:-60}"
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
+  --finish-cancel)
+    run=$2
+    pid=$3
+    finish_cancel
+    exit "$?"
+    ;;
   --detached-run)
     detached=1
     run=$2
     shift 2
+    script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
     identity=$(run_identity "$$") || exit 1
     trap 'rc=$?; exec 8>&- 9>&-; printf "%s\n" "$rc" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"' EXIT
     trap cancel_detached TERM
@@ -155,6 +157,9 @@ case "${1:-}" in
       echo "[heavy] no detached run named $name" >&2
       exit 1
     fi
+    if [ "$mode" = --cancel ] && [ ! -f "$run.rc" ] && live_run; then
+      kill -TERM -- "$pid" 2>/dev/null || [ -f "$run.rc" ] || ! live_run || exit 1
+    fi
     deadline=$((SECONDS + max))
     next_report=$SECONDS
     while :; do
@@ -164,13 +169,18 @@ case "${1:-}" in
         exit "$rc"
       fi
       if ! live_run; then
+        # Forced cancellation publishes the result after the group has exited.
+        for ((attempt = 0; attempt < 20; attempt++)); do
+          [ -f "$run.rc" ] && break
+          sleep 0.1
+        done
         [ -f "$run.rc" ] && continue
         echo "[heavy] $name exited without an exit code; see $run.log" >&2
         exit 1
       fi
       if [ "$mode" = --cancel ]; then
-        cancel_run
-        exit "$?"
+        sleep 0.1
+        continue
       fi
       if [ "$SECONDS" -ge "$deadline" ]; then
         echo "[heavy] still running/queued, call --wait again"
@@ -200,7 +210,7 @@ save_status() {
 # Consume values according to the Playwright test CLI. Unknown switches
 # fail closed so their values cannot accidentally authorize a full suite.
 playwright_has_target() {
-  local selected=1 option operand
+  local selected=1 option operand value grep= grep_invert= test_list=
   while [ $# -gt 0 ]; do
     option=${1%%=*}
     case "$option" in
@@ -212,13 +222,20 @@ playwright_has_target() {
         break ;;
       -g|--grep|-G|--grep-invert|--test-list)
         if [[ $1 == *=* ]]; then
-          [ -z "${1#*=}" ] || selected=0
+          value=${1#*=}
         else
           [ $# -ge 2 ] || return 1
-          [ -z "$2" ] || selected=0
+          value=$2
           shift
-        fi ;;
-      -g?*|-G?*|--last-failed) selected=0 ;;
+        fi
+        case "$option" in
+          -g|--grep) grep=$value ;;
+          -G|--grep-invert) grep_invert=$value ;;
+          --test-list) test_list=$value ;;
+        esac ;;
+      -g?*) grep=${1:2} ;;
+      -G?*) grep_invert=${1:2} ;;
+      --last-failed) selected=0 ;;
       --project)
         # --project is variadic, including when its first value uses '='.
         while [ $# -gt 1 ] && [[ $2 != -* ]]; do shift; done ;;
@@ -238,7 +255,7 @@ playwright_has_target() {
     esac
     shift
   done
-  return "$selected"
+  [[ -n "$grep$grep_invert$test_list" ]] || return "$selected"
 }
 
 # Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
@@ -255,7 +272,8 @@ done
 args=("$@")
 playwright_test=0
 for ((i = 1; i < ${#args[@]}; i++)); do
-  if [[ ${args[i-1]##*/} == playwright && ${args[i]} == test ]]; then
+  command_word=${args[i-1]##*/}
+  if [[ ( "$command_word" == playwright || "$command_word" == playwright@?* ) && ${args[i]} == test ]]; then
     playwright_test=1
     is_test=1
     # Ignore any target detected by the generic test patterns.
@@ -291,6 +309,11 @@ dir="${HEAVY_DIR:-/tmp/heavy-slots}"
 if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-3}"
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-1}"; fi
 poll="${HEAVY_POLL:-5}"
+queue_sleep() {
+  # Bash handles a TERM trap immediately while waiting on an async child.
+  sleep "$1" 8>&- &
+  wait "$!"
+}
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
 exec 8>"$dir/$qlock"
 # Use the kernel's existing flock queue for both ordering and progress.
@@ -333,7 +356,7 @@ if ! flock -n 8; then
   fi
   next_report=$SECONDS
   while kill -0 "$locker" 2>/dev/null; do
-    sleep 1 8>&-
+    queue_sleep 1
     if [ "$SECONDS" -ge "$next_report" ] && kill -0 "$locker" 2>/dev/null; then
       queue_status "$locker"
       next_report=$((SECONDS + progress))
@@ -357,7 +380,7 @@ while :; do
   if [ -e "$dir/PAUSE" ]; then
     [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
     report_if_due
-    sleep "$poll" 8>&-; continue
+    queue_sleep "$poll"; continue
   fi
   for s in $(seq 1 "$n"); do
     exec 9>"$dir/$pre$s"
@@ -381,5 +404,5 @@ while :; do
     exec 9>&-
   done
   report_if_due
-  sleep "$poll" 8>&-
+  queue_sleep "$poll"
 done
