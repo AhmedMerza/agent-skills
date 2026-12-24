@@ -40,6 +40,8 @@ Before any soak, delay or maintenance window, run a **read-only activity check**
 - **In use:** a short soak, with the length and what you watch written down.
 - **Cannot be determined** (no access, error, no signal you trust): treat as in use. Say what access is missing.
 
+This is about watching and waiting around a release. A test that has to run across a timer or sync interval (such as a live-session soak) is a check, not a wait: never skip or shorten it.
+
 This changes how long to wait, never **whether** to deploy. A deploy, its timing and production access stay with whoever owns them: offer "idle now, ready to deploy?" instead of "tonight". Turn manual checks into scripts.
 
 ## Authority

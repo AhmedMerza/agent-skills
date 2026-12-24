@@ -26,38 +26,53 @@ CLASSES = [(n, re.compile(r'^(?:(?:php|npx|bunx|node|bash|sh|python3?|-m|-d\S*) 
     ('git', r'git\b'),
 ]]
 RANK = {n: i for i, (n, _) in enumerate(CLASSES)}
+# Real work: a loop or watcher around one of these is not waiting.
+WORK = {'windows/installer build', 'android build', 'tests', 'other build', 'analyze/codegen', 'deps install', 'deploy/release'}
+WATCH = re.compile(r'(tail -[fF]|inotifywait|wait\b|adb (-\S+ \S+ )?wait-for|gh run watch|glab ci (status --live|trace)|((bash|sh) )?wait[\w-]*\.sh)')
 QUICK = {'ls', 'cat', 'sed', 'head', 'tail', 'grep', 'rg', 'echo', 'wc', 'cp', 'mv', 'mkdir', 'ln',
          'stat', 'pwd', 'date', 'printf', 'cut', 'sort', 'uniq', 'test', '[', 'true', 'export', 'cd'}
 QUICK_GIT = {'status', 'log', 'diff', 'show', 'branch', 'rev-parse', 'add'}
 KEYWORDS = {'do', 'then', 'else', 'elif', 'if', 'while', 'until', 'done', 'fi', '!', '{', '}'}
-WRAPPERS = {'heavy', 'nice', 'nohup', 'time', 'stdbuf', 'sudo', 'xvfb-run', 'setsid', 'ionice', 'exec', 'command', 'env', 'timeout'}
+WRAPPERS = {'heavy', 'nice', 'nohup', 'time', 'stdbuf', 'sudo', 'xvfb-run', 'setsid', 'ionice', 'exec', 'command', 'env', 'timeout', 'fvm'}
 NESTING = {'ssh', 'bash', 'sh', 'zsh', 'powershell', 'pwsh', 'cmd'}
 COMPLAINT = re.compile(
     r"\btoo (slow|long|careful|much time)|\b(so|very|still|really) slow|\bwhy\b.{0,60}\b(long|slow|wait\w*)\b|"
     r"\b(taking|takes|took)\b.{0,30}\b(too long|forever|\d+ ?min)|\bwast\w*\b.{0,30}\btime|\btime\b.{0,20}\bwast|"
     r"\b\d+ ?(mins?|minutes|hours?)\b.{0,50}\b(wast|why|too (long|much)|should)|\b(nobody|no one)\b.{0,30}\busing|\bwhy\b.{0,60}\b\d+ ?(min|hour)|"
     r"\bspeed (it |this |them |things )?up\b|\b(in )?parall?el\b|\bfaster\b|\bwhy .{0,30}\btonight\b", re.I)
+QUOTED = re.compile('\x00(\\d+)\x00')  # stands for one quoted string, and stays inside its word
+
+
+class Segment(list):
+    condition = False  # between while/until and its do
 
 
 def shell_segments(cmd, depth=0):
     """Executable segments as token lists. Heredoc bodies, quoted text and comments are not commands."""
-    cmd = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?(\n\s*\2\b|\Z)", r'\3', cmd, flags=re.S)
+    # A heredoc needs its closing line: `<<<word` and the shift in `$((1<<n))` are not one.
+    cmd = re.sub(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2\b", r'\3', cmd, flags=re.S)
     quotes = []
 
     def hide(m):
-        quotes.append(m.group(0)[1:-1])
-        return f' \x00{len(quotes) - 1} '
+        if m[0].startswith('#'):
+            return ''
+        quotes.append(m[0][1:-1])
+        return f'\x00{len(quotes) - 1}\x00'
 
-    cmd = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", hide, cmd)
+    # One pass, so an apostrophe in a comment opens no string and a # inside a string starts no comment.
+    cmd = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|(?<![^\s;|&(])#[^\n]*", hide, cmd)
     cmd = cmd.replace('\\\n', ' ')
-    cmd = re.sub(r'(^|\s)#[^\n]*', r'\1', cmd)
     cmd = re.sub(r'\d*>&\d|&>\s*\S+|\d*>>?\s*[^\s;|&]+', ' ', cmd)
-    out = []
+    out, condition = [], False
     for part in re.split(r'[;\n|&()]+', cmd):
         toks = part.split()
         while toks:
             t = toks[0]
-            if t in KEYWORDS or re.match(r'^[A-Za-z_]\w*=', t):
+            q = QUOTED.fullmatch(t)
+            if q and re.fullmatch(r'[\w./$~{}-]+', quotes[int(q[1])]):
+                toks = [quotes[int(q[1])]] + toks[1:]  # a quoted program path is still the program
+            elif t in KEYWORDS or re.match(r'^[A-Za-z_]\w*=', t):
+                condition = t in ('while', 'until') or (condition and t != 'do')
                 toks = toks[1:]
             elif os.path.basename(t) in WRAPPERS:
                 wrapper, toks = os.path.basename(t), toks[1:]
@@ -70,11 +85,13 @@ def shell_segments(cmd, depth=0):
                 break
         if not toks:
             continue
-        out.append(toks)
+        out.append(Segment(toks))
+        out[-1].condition = condition
         if depth < 2 and os.path.basename(toks[0]) in NESTING:
             for t in toks[1:]:
-                if t.startswith('\x00') and ' ' in quotes[int(t[1:])]:
-                    out += shell_segments(quotes[int(t[1:])], depth + 1)
+                q = QUOTED.fullmatch(t)
+                if q and ' ' in quotes[int(q[1])]:
+                    out += shell_segments(quotes[int(q[1])], depth + 1)
     return out
 
 
@@ -91,9 +108,8 @@ def signature(toks):
     """Same command in another worktree, on another file or commit, gets the same signature."""
     out = [os.path.basename(toks[0]) or toks[0]]
     for t in toks[1:]:
-        if t.startswith('\x00'):
-            t = 'S'
-        elif t.startswith('$') or '/$' in t:
+        t = QUOTED.sub('S', t)
+        if t.startswith('$') or '/$' in t:
             t = '$V'
         elif '/' in t or re.search(r'\.(php|dart|py|ts|js|vue|sh|mjs|apk|json)$', t):
             flag = t.split('=', 1)[0] + '=' if t.startswith('-') and '=' in t else ''
@@ -126,17 +142,22 @@ def attribute(cmd, seconds, timeout_ms=None, rejected=False, background=False):
     cls, sig = classify(best), signature(best) if work else 'nothing else'
     sleeps = sum(sleep_seconds(s) for s in segs if os.path.basename(s[0]) == 'sleep')
     loop = re.search(r'(^|[;\n&|]\s*)(while|until|for)\s', cmd) and any(h.startswith('sleep ') for h in heads)
-    watcher = any(re.match(r'(tail -[fF]|inotifywait|wait\b|adb (-\S+ \S+ )?wait-for|gh run watch|glab ci (status --live|trace)|((bash|sh) )?wait[\w-]*\.sh)', h) for h in heads)
+    watcher = any(WATCH.match(h) for h in heads)
+    # Work outside the poll condition is what took the time: `for f in *; do flutter test $f; sleep 1; done`.
+    real = [x for x in work if classify(x) in WORK and not x.condition and not WATCH.match(head(x))] if loop or watcher else []
+    if real:
+        best = min(real, key=lambda x: RANK[classify(x)])
+        cls, sig = classify(best), signature(best)
     all_quick = all(os.path.basename(s[0]) in QUICK or (os.path.basename(s[0]) == 'git' and len(s) > 1 and s[1] in QUICK_GIT)
                     for s in segs)
     if not background:
         # A foreground call is killed at its timeout, so longer than that means it was not running.
-        if rejected or seconds > (timeout_ms or 120000) / 1000 + 20 or (all_quick and not loop and seconds > 60):
+        if rejected or seconds > (timeout_ms or 120000) / 1000 + 20 or (all_quick and not loop and not watcher and seconds > 60):
             return [(PROMPT, sig, seconds)]
-    if loop or watcher:
+    if (loop or watcher) and not real:
         inner = next((s for s in work if os.path.basename(s[0]) not in ('tail', 'grep', 'wait', 'break')), best)
         return [(WAIT, ('loop: ' if loop else 'watch: ') + (signature(inner) if work else 'sleep'), seconds)]
-    if sleeps:
+    if sleeps and not (loop and real):  # a loop's pauses can't be told from its work
         waited = min(seconds, sleeps)
         rest = [(cls, sig, seconds - waited)] if seconds - waited >= 1 else []
         return [(WAIT, 'fixed sleep, then ' + sig, waited)] + rest
@@ -316,6 +337,31 @@ def self_test():
     a = one('cd /w/a && heavy php artisan test tests/A.php --filter=x1', 9)[0][1]
     b = one('cd /w/b; timeout 300 php artisan test tests/Feature/B.php --filter=y2', 9)[0][1]
     assert a.replace('xN', 'S') == b.replace('yN', 'S') == 'php artisan test PATH --filter=S', (a, b)
+    for cmd, want in [('FOO="a b" pytest -k x', 'tests'), ('PATH="$HOME/bin:$PATH" flutter test', 'tests'),
+                      ('JAVA_HOME="/opt/j dk" ./gradlew assembleDebug', 'android build'),
+                      ('"$HOME/flutter/bin/flutter" test', 'tests'), ('fvm flutter test test/a_test.dart', 'tests'),
+                      ('fvm flutter build apk', 'android build'),
+                      ('read a <<<hello\nflutter test test/a_test.dart\nhello', 'tests'),
+                      ('echo $((1<<n))\nflutter test test/a_test.dart', 'tests'),
+                      ('ls # later; flutter test', 'other'), ("# don't\nflutter test\n# it's done", 'tests')]:
+        assert one(cmd, 30)[0][0] == want, (cmd, one(cmd, 30))
+    for cmd, want in [('flutter build apk & flutter build web & wait', 'android build'),
+                      ('for f in a b c; do flutter test $f; sleep 1; done', 'tests'),
+                      ('adb wait-for-device && flutter build apk', 'android build'),
+                      ('while ! grep -q up log; do sleep 5; done; npm run build', 'other build'),
+                      ('until curl -s localhost; do sleep 2; done', WAIT),
+                      ('while ! grep -q done log; do sleep 5; done', WAIT),
+                      ('until pytest -q smoke; do sleep 5; done', WAIT),
+                      ('for i in 1 2 3; do curl -s x && break; sleep 5; done', WAIT),
+                      ('bash wait-deploy.sh', WAIT)]:
+        got = [p[0] for p in one(cmd, 600, timeout_ms=600000)]
+        assert got == [want], (cmd, got)
+    assert one('npm test', 5, rejected=True)[0][0] == PROMPT
+    assert one('cat log', 90)[0][0] == PROMPT  # under the timeout, but far too long for cat
+    assert one('npm test', 500, background=True)[0][0] == 'tests'
+    for cmd in ('tail -f build.log', 'gh run watch 12'):
+        assert one(cmd, 100)[0][0] == WAIT, (cmd, one(cmd, 100))
+    assert typed_text('ok\n<system-reminder>it is too slow</system-reminder>') == 'ok'
     assert typed_text('<pasted_content id="1">it takes too long</pasted_content id="1">') == ''
     assert COMPLAINT.search('why is this taking so long')
     assert wall([(0, 10), (5, 12), (20, 21)]) == 13
@@ -339,14 +385,23 @@ def self_test():
                  rec('assistant', 1, use('a', 'npm test')), rec('user', 61, res('a')),
                  rec('assistant', 70, use('b', 'npm test', run_in_background=True)),
                  rec('user', 71, res('b', 'Command running in background with ID: bg1. Output')),
-                 rec('user', 370, '<task-notification>\n<task-id>bg1</task-id>\n</task-notification>')]
+                 rec('user', 370, '<task-notification>\n<task-id>bg1</task-id>\n</task-notification>'),
+                 rec('assistant', 380, use('c', 'npm test')),
+                 rec('user', 385, [{'type': 'tool_result', 'tool_use_id': 'c', 'is_error': True,
+                                    'content': "The user doesn't want to proceed with this tool use."}])]
         for name in ('s1', 's2'):  # s2 is a resumed copy and must not double-count
             with open(f'{d}/projects/demo/{name}.jsonl', 'w') as f:
                 f.write('\n'.join(lines) + '\n')
         data = mine(f'{d}/projects', 1, None, 30, 2)
-        secs = sorted((c[4], round(c[6][0][2])) for c in data['calls'])
-        assert secs == [(False, 60), (True, 300)], secs
+        got = sorted((c[4], c[6][0][0], round(c[6][0][2])) for c in data['calls'])
+        assert got == [(False, PROMPT, 5), (False, 'tests', 60), (True, 'tests', 300)], got
         assert len(data['complaints']) == 1 and data['read'] == 2
+        real, ticks = time.time, iter([0.0])
+        time.time = lambda: next(ticks, 10.0)  # the cap passes after the file is opened
+        try:
+            assert read_file((f'{d}/projects/demo/s1.jsonl', 0, 5.0))[2], 'partial flag'
+        finally:
+            time.time = real
         capped = mine(f'{d}/projects', 1, None, -1, 2)
         assert capped['read'] == 0 and capped['files'] == 2
     finally:
