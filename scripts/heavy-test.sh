@@ -128,14 +128,45 @@ cancel_ignoring_term() {
   echo "$mode-ignoring-term: PASS"
 }
 
+# The decided capacity: 8 test slots, 3 for everything else, 1 for the owner that also skips PAUSE.
+# An uncommitted edit of these numbers was once wiped by a git reset and nobody noticed for days.
+default_slots() (
+  export HEAVY_DIR="$dir/defaults" HEAVY_POLL=1
+  unset HEAVY_SLOTS HEAVY_BATCH_SLOTS HEAVY_OWNER
+  mkdir -p "$HEAVY_DIR" "$dir/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/bin/pytest"; chmod +x "$dir/bin/pytest"
+  PATH="$dir/bin:$PATH"
+  local lane want i
+  for lane in "slot 8 test pytest -k x" "batch 3 batch true"; do
+    set -- $lane; want=$2
+    # Hold all but the last slot: the run must get the last one. Hold it too: the run must wait.
+    for ((i = 1; i < want; i++)); do exec {fd}>"$HEAVY_DIR/$1$i"; flock "$fd"; done
+    timeout 5 "$heavy_bin" "${@:4}" 2>&1 | grep -q "$3 slot $want/$want acquired" || fail "$3 lane does not have $want slots"
+    exec {fd}>"$HEAVY_DIR/$1$want"; flock "$fd"
+    if timeout 3 "$heavy_bin" "${@:4}" >/dev/null 2>&1; then fail "$3 lane has more than $want slots"; fi
+  done
+  touch "$HEAVY_DIR/PAUSE"
+  HEAVY_OWNER=1 timeout 5 "$heavy_bin" true 2>&1 | grep -q 'owner slot 1/1' || fail "owner run did not get its own slot during a pause"
+  # A terminal alone means a person; a terminal opened by a coding agent does not.
+  local -a person=(env -u CLAUDECODE -u CODEX_THREAD_ID -u CODEX_CI -u AI_AGENT -u GEMINI_CLI -u QWEN_CODE)
+  "${person[@]}" timeout 5 script -qec "$heavy_bin true" /dev/null </dev/null | grep -q 'owner slot 1/1' || fail "terminal run did not use the owner slot"
+  "${person[@]}" timeout 5 script -qec "$heavy_bin --detach owner true" /dev/null </dev/null >/dev/null
+  "$heavy_bin" --wait owner --max 5 >/dev/null || fail "detached terminal run did not keep the owner slot"
+  if "${person[@]}" CODEX_CI=1 timeout 3 script -qec "$heavy_bin true" /dev/null </dev/null | grep -q 'owner slot'; then
+    fail "an agent took the owner slot"
+  fi
+  echo "default-slots: PASS"
+)
+
 # Allow a single regression to be run against a deliberately reverted fix.
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
-export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1
+export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
   playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
   playwright-last-grep|playwright-versioned) playwright_effective_target "$1"; exit ;;
   cancel-ignoring-term) cancel_ignoring_term; exit ;;
   direct-term-ignoring-term) cancel_ignoring_term direct-term; exit ;;
+  default-slots) default_slots; exit ;;
   "") ;;
   *) fail "unknown regression: $1" ;;
 esac
@@ -357,6 +388,7 @@ status=0
 unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
+default_slots
 playwright_regressions
 playwright_effective_target playwright-last-grep
 playwright_effective_target playwright-versioned
