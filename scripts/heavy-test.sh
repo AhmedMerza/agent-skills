@@ -5,10 +5,18 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 heavy_bin="${HEAVY_BIN:-$root/scripts/heavy}"
 dir=$(mktemp -d)
 sleep_pids=()
+run_groups=()
 cleanup() {
+  for pid in "${run_groups[@]}"; do
+    kill -KILL -- "-$pid" 2>/dev/null || true
+  done
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
+  if [ -s "$dir/runs/demo.pid" ]; then
+    exec 7>&-
+    HEAVY_RUN_DIR="$dir/runs" "$heavy_bin" --wait demo --max 10 >/dev/null 2>&1 || true
+  fi
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -17,6 +25,120 @@ run_detached() {
   local marker=$1
   "$heavy_bin" bash -c 'setsid sleep 60 & echo "$!" > "$1"' bash "$marker"
 }
+
+fail() { echo "$*" >&2; exit 1; }
+await_output() {
+  local pattern=$1 file=$2
+  for _ in $(seq 1 60); do
+    grep -Eq "$pattern" "$file" 2>/dev/null && return
+    sleep 0.1
+  done
+  cat "$file" >&2
+  fail "missing '$pattern' in $file"
+}
+
+playwright_regressions() {
+  local status=0
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+  chmod +x "$dir/bin/npx"
+  export PATH="$dir/bin:$PATH" TESTMARK="$dir/playwright-wrapper.ran"
+
+  if [ "${1:-}" != playwright-options ]; then
+    "$heavy_bin" /usr/bin/env npx playwright test >"$dir/playwright-wrapper" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "wrapped bare Playwright reached the runner (exit $status)"
+    "$heavy_bin" /usr/bin/env npx playwright test tests/a.spec.ts >"$dir/playwright-wrapper" 2>&1 ||
+      fail "wrapped targeted Playwright was refused"
+    [ -e "$TESTMARK" ] && grep -q 'test slot' "$dir/playwright-wrapper" ||
+      fail "wrapped targeted Playwright missed the test lane"
+    echo "playwright-wrappers: PASS"
+  fi
+
+  if [ "${1:-}" != playwright-wrappers ]; then
+    "$heavy_bin" npx playwright test --workers 2 tests/cart.spec.ts >"$dir/playwright-workers" 2>&1 ||
+      fail "Playwright --workers 2 with a spec was refused"
+    grep -q 'test slot' "$dir/playwright-workers" || fail "Playwright --workers missed the test lane"
+    rm "$TESTMARK"
+    status=0
+    "$heavy_bin" npx playwright test --unknown=value tests/a.spec.ts >"$dir/playwright-unknown" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] &&
+      grep -q 'unrecognized Playwright test option: --unknown' "$dir/playwright-unknown" ||
+      fail "unknown Playwright option was not named and refused (exit $status)"
+    echo "playwright-options: PASS"
+  fi
+}
+
+playwright_effective_target() {
+  local regression=$1 status=0
+  local -a command
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+  chmod +x "$dir/bin/npx"
+  export PATH="$dir/bin:$PATH" TESTMARK="$dir/$regression.ran"
+
+  case "$regression" in
+    playwright-last-grep)
+      command=(npx --offline playwright test)
+      "$heavy_bin" "${command[@]}" --grep apple >"$dir/playwright-effective" 2>&1 ||
+        fail "Playwright with a nonempty grep was refused"
+      grep -q 'test slot' "$dir/playwright-effective" || fail "Playwright grep missed the test lane"
+      rm "$TESTMARK"
+      command+=(--grep apple --grep '')
+      ;;
+    playwright-versioned)
+      command=(npx --offline playwright@1.53.1 test)
+      ;;
+  esac
+  "$heavy_bin" "${command[@]}" >"$dir/playwright-effective" 2>&1 || status=$?
+  [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] ||
+    fail "$regression allowed the full suite to reach npx (exit $status)"
+  if [ "$regression" = playwright-last-grep ]; then
+    status=0
+    "$heavy_bin" npx playwright test -gapple --grep= >"$dir/playwright-effective" 2>&1 || status=$?
+    [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] ||
+      fail "an empty --grep= did not override an attached -g value (exit $status)"
+  fi
+  "$heavy_bin" "${command[@]}" tests/a.spec.ts >"$dir/playwright-effective" 2>&1 &&
+    [ -e "$TESTMARK" ] && grep -q 'test slot' "$dir/playwright-effective" ||
+    fail "$regression refused an explicitly targeted spec"
+  echo "$regression: PASS"
+}
+
+cancel_ignoring_term() {
+  local mode=${1:-cancel} pid status=0 child_state
+  "$heavy_bin" --detach "$mode-ignoring-term" bash -c '
+    trap "" TERM
+    echo "$$" > "$1"
+    exec sleep 30
+  ' bash "$dir/ignoring.pid" >/dev/null || fail "could not detach TERM-ignoring fixture"
+  pid=$(cat "$HEAVY_RUN_DIR/$mode-ignoring-term.pid")
+  run_groups+=("$pid")
+  await_output '^[0-9]+$' "$dir/ignoring.pid"
+  if [ "$mode" = direct-term ]; then
+    kill -TERM "$pid" || fail "could not signal the published PID"
+  else
+    timeout 14 "$heavy_bin" --cancel cancel-ignoring-term || fail "cancel did not return after escalating"
+  fi
+  "$heavy_bin" --wait "$mode-ignoring-term" --max 12 || status=$?
+  flock -n "$HEAVY_DIR/batch1" true || fail "TERM-ignoring payload left the batch slot locked (wait exit $status)"
+  [ "$status" -eq 143 ] || fail "TERM-ignoring cancellation returned $status, expected 143"
+  child_state=$(ps -o stat= -p "$(cat "$dir/ignoring.pid")" || true)
+  [[ -z "$child_state" || "$child_state" == Z* ]] || fail "TERM-ignoring payload still running"
+  unset 'run_groups[-1]'
+  echo "$mode-ignoring-term: PASS"
+}
+
+# Allow a single regression to be run against a deliberately reverted fix.
+export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
+export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1
+case "${1:-}" in
+  playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
+  playwright-last-grep|playwright-versioned) playwright_effective_target "$1"; exit ;;
+  cancel-ignoring-term) cancel_ignoring_term; exit ;;
+  direct-term-ignoring-term) cancel_ignoring_term direct-term; exit ;;
+  "") ;;
+  *) fail "unknown regression: $1" ;;
+esac
 
 marker="$dir/detached.pid"
 HEAVY_DIR="$dir/slots" HEAVY_SLOTS=1 run_detached "$marker"
@@ -97,5 +219,148 @@ rm "$pd/PAUSE"
 for _ in $(seq 1 10); do [ -e "$ps_mark" ] && break; sleep 0.5; done
 [ -e "$ps_mark" ] || { echo "did not start after PAUSE removed" >&2; exit 1; }
 wait "$pp" 2>/dev/null
+
+# Both help aliases must return while PAUSE is set and never create a queue lock.
+export HEAVY_DIR="$dir/new-slots" HEAVY_RUN_DIR="$dir/runs"
+export HEAVY_BATCH_SLOTS=1 HEAVY_POLL=1 HEAVY_PROGRESS=1
+mkdir "$HEAVY_DIR"
+touch "$HEAVY_DIR/PAUSE"
+for flag in --help -h; do
+  output=$(timeout 2 "$heavy_bin" "$flag") || fail "$flag did not return"
+  [[ "$output" == *'usage: heavy'* ]] || fail "$flag did not print usage"
+done
+[ ! -e "$HEAVY_DIR/queue-batch.lock" ] || fail "help used the batch queue"
+rm "$HEAVY_DIR/PAUSE"
+
+# Hold the only slot and queue a foreground run ahead of a detached run.
+exec 7>"$HEAVY_DIR/batch1"
+flock 7
+"$heavy_bin" true 7>&- >"$dir/foreground" 2>&1 &
+foreground=$!
+sleep_pids+=("$foreground")
+await_output 'estimated queue position: queued 1 of 1 waiting, slots used 1/1' "$dir/foreground"
+paths=$(timeout 3 "$heavy_bin" --detach demo bash -c '
+  if read -r line; then exit 99; fi
+  echo "detached payload"
+  sleep 3
+  exit 7
+' 7>&- <<< 'unexpected stdin') || fail "detach did not return while the slot was held"
+for suffix in log pid rc; do
+  [[ "$paths" == *"$HEAVY_RUN_DIR/demo.$suffix"* ]] || fail "detach omitted the .$suffix path"
+done
+[ -s "$HEAVY_RUN_DIR/demo.pid" ] || fail "detach did not record a PID"
+await_output 'queued 2 of 2 waiting, slots used 1/1' "$HEAVY_RUN_DIR/demo.log"
+await_output 'queued 1 of 2 waiting, slots used 1/1' "$dir/foreground"
+status=0
+"$heavy_bin" --wait demo --max 2 >"$dir/wait-queued" || status=$?
+[ "$status" -eq 124 ] || fail "queued wait returned $status, expected 124"
+grep -Eq 'queued 2 of 2 waiting, slots used 1/1' "$dir/wait-queued" || fail "wait did not show queue position"
+grep -Eq 'still running/queued, call --wait again' "$dir/wait-queued" || fail "wait omitted retry message"
+[ ! -e "$HEAVY_RUN_DIR/demo.rc" ] || fail "detached command bypassed the slot"
+flock -u 7
+exec 7>&-
+wait "$foreground"
+status=0
+"$heavy_bin" --wait demo >"$dir/wait-running" || status=$?
+[ "$status" -eq 7 ] || fail "finished wait returned $status, expected 7"
+[ "$(cat "$HEAVY_RUN_DIR/demo.rc")" = 7 ] || fail "detach did not record command exit code"
+grep -Eq 'running for [0-9]+s' "$dir/wait-running" || fail "wait did not show running time"
+grep -Eq 'detached payload' "$HEAVY_RUN_DIR/demo.log" || fail "detach did not capture command output"
+
+# Playwright uses the test lane and refuses a full suite without invoking npx.
+printf '#!/bin/sh\ntouch "$TESTMARK"\n' > "$dir/bin/npx"
+chmod +x "$dir/bin/npx"
+export PATH="$dir/bin:$PATH" TESTMARK="$dir/playwright.ran"
+status=0
+"$heavy_bin" npx playwright test >"$dir/playwright-full" 2>&1 || status=$?
+[ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "untargeted Playwright run was not refused"
+"$heavy_bin" npx playwright test example.spec.ts >"$dir/playwright-targeted" 2>&1
+[ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-targeted" || fail "targeted Playwright run missed the test lane"
+
+# FINDING 1: queued cancellation must also stop the blocked flock helper.
+exec 7>"$HEAVY_DIR/queue-batch.lock"
+flock 7
+"$heavy_bin" --detach cancel-queued touch "$dir/cancel-queued.ran" 7>&- >/dev/null
+queued_pid=$(cat "$HEAVY_RUN_DIR/cancel-queued.pid")
+run_groups+=("$queued_pid")
+await_output 'estimated queue position:' "$HEAVY_RUN_DIR/cancel-queued.log"
+"$heavy_bin" --cancel cancel-queued
+status=0
+"$heavy_bin" --wait cancel-queued --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "queued cancellation returned $status, expected 143"
+exec 7>&-
+flock -w 3 "$HEAVY_DIR/queue-batch.lock" true || fail "queued cancellation left the queue locked"
+[ ! -e "$dir/cancel-queued.ran" ] || fail "cancelled queued payload started"
+unset 'run_groups[-1]'
+echo "cancel-queued: PASS"
+
+# A TERM to the advertised PID must also stop grandchildren and release the slot.
+"$heavy_bin" --detach cancel-running bash -c '
+  sleep 30 &
+  echo "$!" > "$1"
+  wait
+' bash "$dir/leaf.pid" >/dev/null
+running_pid=$(cat "$HEAVY_RUN_DIR/cancel-running.pid")
+run_groups+=("$running_pid")
+await_output '^[0-9]+$' "$dir/leaf.pid"
+kill -TERM "$running_pid"
+status=0
+"$heavy_bin" --wait cancel-running --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "running cancellation returned $status, expected 143"
+leaf_state=$(ps -o stat= -p "$(cat "$dir/leaf.pid")" || true)
+[[ -z "$leaf_state" || "$leaf_state" == Z* ]] || fail "cancelled payload grandchild still running"
+flock -n "$HEAVY_DIR/batch1" true || fail "running cancellation left the batch slot locked"
+unset 'run_groups[-1]'
+echo "cancel-running: PASS"
+
+# FINDING 2: option values do not count as selectors, but -g does.
+rm "$TESTMARK"
+for option in --config --reporter --project; do
+  status=0
+  "$heavy_bin" npx playwright test "$option" tests/playwright.config.ts >"$dir/playwright-option" 2>&1 || status=$?
+  [ "$status" -eq 64 ] && [ ! -e "$TESTMARK" ] || fail "Playwright $option value counted as a target"
+done
+"$heavy_bin" npx playwright test --config tests/playwright.config.ts -g checkout >"$dir/playwright-grep" 2>&1 ||
+  fail "Playwright -g checkout was refused"
+[ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-grep" || fail "Playwright -g missed the test lane"
+echo "playwright-option-selectors: PASS"
+
+# FINDING 3: an old rc alone must prevent a new generation.
+"$heavy_bin" --detach previous false >/dev/null
+status=0
+"$heavy_bin" --wait previous --max 4 || status=$?
+[ "$status" -eq 1 ] && [ "$(cat "$HEAVY_RUN_DIR/previous.rc")" = 1 ] ||
+  fail "previous command did not record exit code 1"
+rm "$HEAVY_RUN_DIR"/previous.{pid,log,identity,status}
+status=0
+"$heavy_bin" --detach previous true >"$dir/stale-state" 2>&1 || status=$?
+[ "$status" -eq 1 ] && [ ! -e "$HEAVY_RUN_DIR/previous.pid" ] &&
+  grep -q 'state already exists' "$dir/stale-state" || fail "detach accepted a stale rc"
+echo "stale-run-state: PASS"
+
+# FINDING 4: simulate PID reuse by pointing at a real live session leader
+# with the wrong start time in the recorded identity.
+"$heavy_bin" --detach identity-donor sleep 30 >/dev/null
+donor_pid=$(cat "$HEAVY_RUN_DIR/identity-donor.pid")
+run_groups+=("$donor_pid")
+printf '%s\n' "$donor_pid" > "$HEAVY_RUN_DIR/recycled.pid"
+read -r boot_id start < "$HEAVY_RUN_DIR/identity-donor.identity"
+printf '%s %s\n' "$boot_id" "$((start + 1))" > "$HEAVY_RUN_DIR/recycled.identity"
+status=0
+"$heavy_bin" --wait recycled --max 0 >"$dir/identity-result" 2>&1 || status=$?
+[ "$status" -eq 1 ] && grep -q 'exited without an exit code' "$dir/identity-result" ||
+  fail "wait accepted a recycled PID"
+"$heavy_bin" --cancel identity-donor
+status=0
+"$heavy_bin" --wait identity-donor --max 4 || status=$?
+[ "$status" -eq 143 ] || fail "identity fixture did not cancel"
+unset 'run_groups[-1]'
+echo "recycled-run-pid: PASS"
+
+playwright_regressions
+playwright_effective_target playwright-last-grep
+playwright_effective_target playwright-versioned
+cancel_ignoring_term
+cancel_ignoring_term direct-term
 
 echo "heavy-test: PASS"

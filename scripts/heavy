@@ -6,12 +6,257 @@
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
 # Targeted test runs: at most HEAVY_SLOTS (default 3) at once host-wide; every other command (batches, audits,
-# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19; waiters queue fairly per lane
-# (one waiter polls for a free slot at a time, so the longest waiter goes next). No kills.
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19. One waiter per lane polls
+# for a free slot at a time. The kernel does not guarantee waiter order.
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
-[ $# -gt 0 ] || { echo "usage: heavy <command...>" >&2; exit 64; }
+usage() {
+  cat <<'EOF'
+usage: heavy <command...>
+       heavy --detach <name> <command...>
+       heavy --wait <name> [--max <seconds>]
+       heavy --cancel <name>
+       heavy --help | -h
+
+Detached runs save <name>.log, <name>.pid and <name>.rc under
+$HEAVY_RUN_DIR (default ${XDG_CACHE_HOME:-~/.cache}/heavy-runs).
+Use a fresh name for each run. --wait returns the command's exit code,
+or 124 if the run is still pending after the time limit (default 280s).
+--cancel sends TERM to the run group, then KILL after 10s if needed.
+A cancelled run returns 143.
+EOF
+}
+
+usage_error() { usage >&2; exit 64; }
+
+# /proc/<pid>/stat starts with PID and a parenthesized command name, which
+# can contain spaces or parentheses. After stripping it, field 3 is index 0.
+run_identity() {
+  local pid=$1 stat boot_id
+  local -a fields
+  { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
+  read -ra fields <<< "${stat##*) }"
+  [[ ${fields[0]:-} != [ZX] && ${fields[2]:-} == "$pid" &&
+     ${fields[3]:-} == "$pid" && -n ${fields[19]:-} ]] || return 1
+  read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
+  printf '%s %s\n' "$boot_id" "${fields[19]}"
+}
+
+live_run() {
+  local identity
+  { read -r identity < "$run.identity"; } 2>/dev/null &&
+    [ -n "$identity" ] && [ "$(run_identity "$pid")" = "$identity" ]
+}
+
+# The watchdog runs in its own session so it survives a KILL of the run group.
+# Zombies cannot hold slots or keep running payload code.
+live_group() {
+  ps -s "$pid" -o pid=,pgid=,stat= | awk -v group="$pid" -v exclude="${1:-}" '
+    $2 == group && $1 != exclude && $3 !~ /^[ZX]/ { live = 1 }
+    END { exit !live }
+  '
+}
+
+finish_cancel() {
+  local grace=$((SECONDS + 10))
+  while live_group "$pid"; do
+    if [ "$SECONDS" -ge "$grace" ]; then
+      kill -KILL -- "-$pid" 2>/dev/null || ! live_group "$pid" || return 1
+      while live_group; do sleep 0.05; done
+      # KILL bypasses the supervisor's EXIT trap.
+      (umask 077; printf '143\n' > "$run.rc.tmp") &&
+        mv -f -- "$run.rc.tmp" "$run.rc"
+      return
+    fi
+    sleep 0.1
+  done
+}
+
+cancel_detached() {
+  trap '' TERM
+  kill -TERM -- "-$$"
+  # Drop inherited lock descriptors in the watchdog.
+  setsid --wait "$script" --finish-cancel "$run" "$$" 8>&- 9>&-
+  exit 143
+}
+
+detached=0
+progress="${HEAVY_PROGRESS:-60}"
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --finish-cancel)
+    run=$2
+    pid=$3
+    finish_cancel
+    exit "$?"
+    ;;
+  --detached-run)
+    detached=1
+    run=$2
+    shift 2
+    script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
+    identity=$(run_identity "$$") || exit 1
+    trap 'rc=$?; exec 8>&- 9>&-; printf "%s\n" "$rc" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"' EXIT
+    trap cancel_detached TERM
+    export HEAVY_STATUS_FILE="$run.status"
+    printf '%s\n' "$identity" > "$run.identity" &&
+      printf '%s\n' "$$" > "$run.pid.tmp" &&
+      mv -f -- "$run.pid.tmp" "$run.pid" || exit 1
+    ;;
+  --detach|--wait|--cancel)
+    mode=$1
+    name=${2:-}
+    [[ "$name" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || usage_error
+    shift 2
+    run_dir=${HEAVY_RUN_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/heavy-runs}
+    run=$run_dir/$name
+    if [ "$mode" = --detach ]; then
+      [ $# -gt 0 ] || usage_error
+      (umask 077; mkdir -p -- "$run_dir") || exit 1
+      script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
+      if ! (umask 077; set -C; : > "$run.pid") 2>/dev/null; then
+        echo "[heavy] cannot reserve $run.pid; choose a fresh run name" >&2
+        exit 1
+      fi
+      for suffix in log identity rc status pid.tmp rc.tmp status.tmp; do
+        if [[ -e "$run.$suffix" || -L "$run.$suffix" ]]; then
+          rm -f -- "$run.pid"
+          echo "[heavy] state already exists for $name; choose a fresh run name" >&2
+          exit 1
+        fi
+      done
+      if ! (umask 077; : > "$run.log"); then
+        rm -f -- "$run.pid"
+        exit 1
+      fi
+      setsid --wait nohup "$script" --detached-run "$run" "$@" </dev/null >>"$run.log" 2>&1 &
+      launcher=$!
+      while [ ! -s "$run.pid" ]; do
+        if ! kill -0 "$launcher" 2>/dev/null; then
+          [ -s "$run.pid" ] && break
+          rm -f -- "$run.pid"
+          echo "[heavy] could not detach $name; see $run.log" >&2
+          exit 1
+        fi
+        sleep 0.05
+      done
+      printf 'log: %s\npid: %s\nrc:  %s\n' "$run.log" "$run.pid" "$run.rc"
+      exit 0
+    fi
+
+    if [ "$mode" = --cancel ]; then
+      [ $# -eq 0 ] || usage_error
+    fi
+    max=280
+    if [ $# -ne 0 ]; then
+      [ $# -eq 2 ] && [ "$1" = --max ] && [[ "$2" =~ ^[0-9]{1,9}$ ]] || usage_error
+      max=$((10#$2))
+    fi
+    if ! { read -r pid < "$run.pid"; } 2>/dev/null || ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "[heavy] no detached run named $name" >&2
+      exit 1
+    fi
+    if [ "$mode" = --cancel ] && [ ! -f "$run.rc" ] && live_run; then
+      kill -TERM -- "$pid" 2>/dev/null || [ -f "$run.rc" ] || ! live_run || exit 1
+    fi
+    deadline=$((SECONDS + max))
+    next_report=$SECONDS
+    while :; do
+      if [ -f "$run.rc" ]; then
+        [ "$mode" = --wait ] || exit 0
+        read -r rc < "$run.rc"
+        exit "$rc"
+      fi
+      if ! live_run; then
+        # Forced cancellation publishes the result after the group has exited.
+        for ((attempt = 0; attempt < 20; attempt++)); do
+          [ -f "$run.rc" ] && break
+          sleep 0.1
+        done
+        [ -f "$run.rc" ] && continue
+        echo "[heavy] $name exited without an exit code; see $run.log" >&2
+        exit 1
+      fi
+      if [ "$mode" = --cancel ]; then
+        sleep 0.1
+        continue
+      fi
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo "[heavy] still running/queued, call --wait again"
+        exit 124
+      fi
+      if [ "$SECONDS" -ge "$next_report" ] && [ -f "$run.status" ]; then
+        read -r status < "$run.status"
+        case "$status" in
+          started\ *) echo "[heavy] running for $(($(date +%s) - ${status#started }))s" ;;
+          *) echo "[heavy] $status" ;;
+        esac
+        next_report=$((SECONDS + progress))
+      fi
+      sleep 1
+    done
+    ;;
+esac
+[ $# -gt 0 ] || usage_error
+
+save_status() {
+  if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+    printf '%s\n' "$1" > "$HEAVY_STATUS_FILE.tmp" &&
+      mv -f -- "$HEAVY_STATUS_FILE.tmp" "$HEAVY_STATUS_FILE"
+  fi
+}
+
+# Consume values according to the Playwright test CLI. Unknown switches
+# fail closed so their values cannot accidentally authorize a full suite.
+playwright_has_target() {
+  local selected=1 option operand value grep= grep_invert= test_list=
+  while [ $# -gt 0 ]; do
+    option=${1%%=*}
+    case "$option" in
+      --)
+        shift
+        for operand in "$@"; do
+          [ -z "$operand" ] || return 0
+        done
+        break ;;
+      -g|--grep|-G|--grep-invert|--test-list)
+        if [[ $1 == *=* ]]; then
+          value=${1#*=}
+        else
+          [ $# -ge 2 ] || return 1
+          value=$2
+          shift
+        fi
+        case "$option" in
+          -g|--grep) grep=$value ;;
+          -G|--grep-invert) grep_invert=$value ;;
+          --test-list) test_list=$value ;;
+        esac ;;
+      -g?*) grep=${1:2} ;;
+      -G?*) grep_invert=${1:2} ;;
+      --last-failed) selected=0 ;;
+      --project)
+        # --project is variadic, including when its first value uses '='.
+        while [ $# -gt 1 ] && [[ $2 != -* ]]; do shift; done ;;
+      -c|-j|--add-reporter|--browser|--config|--global-timeout|--last-failed-file|--max-failures|--output|--repeat-each|--reporter|--retries|--run-agents|--shard|--test-list-invert|--timeout|--trace|--tsconfig|--ui-host|--ui-port|--update-source-method|--workers)
+        if [[ $1 != *=* ]]; then
+          [ $# -ge 2 ] || return 1
+          shift
+        fi ;;
+      --debug|--only-changed|--shuffle|-u|--update-snapshots)
+        # Optional values consume the next non-option argument.
+        if [[ $1 != *=* && $# -gt 1 && $2 != -* ]]; then shift; fi ;;
+      -c?*|-j?*|-u?*|--fail-on-flaky-tests|--forbid-only|--fully-parallel|--headed|--ignore-snapshots|--list|--no-deps|--pass-with-no-tests|--quiet|--ui|-x|-h|--help) ;;
+      -*)
+        printf '[heavy] unrecognized Playwright test option: %s\n' "$option" >&2
+        return 1 ;;
+      ?*) selected=0 ;;
+    esac
+    shift
+  done
+  [[ -n "$grep$grep_invert$test_list" ]] || return "$selected"
+}
 
 # Is this a test run? Look at the command words (skip wrappers like fvm / vendor/bin/ / npx).
 is_test=0; has_target=0
@@ -24,21 +269,32 @@ for i in $(seq 3 $#); do
     case "${*:i:1}" in -*|discover) ;; *) is_test=1; has_target=1 ;; esac
   fi
 done
-if [ "$is_test" = 1 ]; then
-  prev_dd=0
+args=("$@")
+playwright_test=0
+for ((i = 1; i < ${#args[@]}; i++)); do
+  command_word=${args[i-1]##*/}
+  if [[ ( "$command_word" == playwright || "$command_word" == playwright@?* ) && ${args[i]} == test ]]; then
+    playwright_test=1
+    is_test=1
+    # Ignore any target detected by the generic test patterns.
+    has_target=0
+    playwright_has_target "${args[@]:i+1}" && has_target=1
+    break
+  fi
+done
+if [ "$playwright_test" = 0 ] && [ "$is_test" = 1 ]; then
   for a in "$@"; do
     case "$a" in
       --filter*|--filter=*|-k|-k*|-m|--testsuite*|--group*|--test-name*|--name*|--plain-name*|-t|--grep*) has_target=1 ;;
       *_test.dart|*Test.php|*.test.*|*.spec.*|test_*.py|*_test.py|*.py::*|test/*|tests/*|*/test/*|*/tests/*|*__tests__*) has_target=1 ;;
     esac
   done
-  if [ "$has_target" = 0 ]; then
-    echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
-    exit 64
-  fi
+fi
+if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
+  echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
+  exit 64
 fi
 
-args=("$@")
 # flutter test: cap tester processes
 for i in "${!args[@]}"; do
   if [ "${args[$i]}" = test ] && [ "$i" -gt 0 ] && [[ "${args[$((i-1))]}" == *flutter ]]; then
@@ -53,32 +309,100 @@ dir="${HEAVY_DIR:-/tmp/heavy-slots}"
 if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-3}"
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-1}"; fi
 poll="${HEAVY_POLL:-5}"
+queue_sleep() {
+  # Bash handles a TERM trap immediately while waiting on an async child.
+  sleep "$1" 8>&- &
+  wait "$!"
+}
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
 exec 8>"$dir/$qlock"
-flock 8   # wait our turn in the queue
+# Use the kernel's existing flock queue for both ordering and progress.
+queue_status() {
+  local waiter=$1 device inode major minor device_key slot slot_keys= message
+  read -r device inode < <(stat -Lc '%d %i' -- "$dir/$qlock")
+  # Decode Linux dev_t for the device:inode keys in /proc/locks.
+  major=$(((device >> 8) & 0xfff))
+  minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
+  printf -v device_key '%02x:%02x' "$major" "$minor"
+  for ((slot = 1; slot <= n; slot++)); do
+    if [ -e "$dir/$pre$slot" ]; then
+      slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
+    fi
+  done
+  message=$(awk -v queue="$device_key:$inode" -v waiter="$waiter" -v slots="${slot_keys:-}" -v cap="$n" '
+    BEGIN {
+      position = waiting = 1
+      count = split(slots, keys)
+      for (i = 1; i <= count; i++) slot[keys[i]] = 1
+    }
+    $2 == "FLOCK" && $6 in slot { used++ }
+    $2 == "->" && $3 == "FLOCK" && $7 == queue {
+      waiting++
+      if ($6 == waiter) position = waiting
+    }
+    END { printf "estimated queue position: queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
+  ' /proc/locks)
+  echo "[heavy] $message" >&2
+  save_status "$message"
+}
+
+if ! flock -n 8; then
+  flock 8 &
+  locker=$!
+  if [ "$detached" = 0 ]; then
+    trap 'kill "$locker" 2>/dev/null; exit 143' TERM
+    trap 'kill "$locker" 2>/dev/null; exit 130' INT
+    trap 'kill "$locker" 2>/dev/null; exit 129' HUP
+  fi
+  next_report=$SECONDS
+  while kill -0 "$locker" 2>/dev/null; do
+    queue_sleep 1
+    if [ "$SECONDS" -ge "$next_report" ] && kill -0 "$locker" 2>/dev/null; then
+      queue_status "$locker"
+      next_report=$((SECONDS + progress))
+    fi
+  done
+  wait "$locker" || exit 1
+  unset locker
+  if [ "$detached" = 0 ]; then trap - TERM INT HUP; fi
+fi
 echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
 paused_said=0
+next_report=$SECONDS
+report_if_due() {
+  if [ "$SECONDS" -ge "$next_report" ]; then
+    queue_status 0
+    next_report=$((SECONDS + progress))
+  fi
+}
 while :; do
   # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
   if [ -e "$dir/PAUSE" ]; then
     [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
-    sleep "$poll"; continue
+    report_if_due
+    queue_sleep "$poll"; continue
   fi
   for s in $(seq 1 "$n"); do
     exec 9>"$dir/$pre$s"
     if flock -n 9; then
       echo "[heavy] $lane slot $s/$n acquired $(date +%T)" >&2
       exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
+      if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+        save_status "started $(date +%s)"
+      fi
       # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
       # container, dev server) must not inherit the lock and hold the slot.
       nice -n 19 "${args[@]}" 9>&- <&0 &
       child=$!
-      trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+      if [ "$detached" = 0 ]; then
+        trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+      fi
       wait "$child"; rc=$?
       while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
       exit "$rc"
     fi
     exec 9>&-
   done
-  sleep "$poll"
+  report_if_due
+  queue_sleep "$poll"
 done
