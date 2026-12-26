@@ -1,0 +1,31 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Touch scroll proof</title>
+<style>
+  body { min-height: 5000px; margin: 0; font: 20px system-ui; }
+  main { padding: 24px; }
+  aside { position: fixed; inset: 0 0 0 auto; width: 260px; background: #fff; border-left: 2px solid #333; }
+  #menu-list { height: 100%; overflow: auto; overscroll-behavior: contain; }
+  li { height: 90px; }
+</style>
+<main><h1>Long page</h1><div role="status" id="page-status">page scroll 0</div></main>
+<aside aria-label="Open menu">
+  <div id="menu-list" aria-label="Scrollable menu">
+    <div role="status" id="list-status">menu scroll 0</div>
+    <ol></ol>
+  </div>
+</aside>
+<script>
+  const list = document.querySelector('#menu-list')
+  for (let i = 1; i <= 20; i++) {
+    const item = document.createElement('li')
+    item.textContent = 'Menu item ' + i
+    list.querySelector('ol').append(item)
+  }
+  addEventListener('scroll', () => {
+    document.querySelector('#page-status').textContent = 'page scroll ' + scrollY
+  })
+  list.addEventListener('scroll', () => {
+    document.querySelector('#list-status').textContent = 'menu scroll ' + list.scrollTop
+  })
+</script>
