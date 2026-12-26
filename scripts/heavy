@@ -5,10 +5,11 @@
 #   heavy php artisan test --filter=FooTest    heavy vendor/bin/pest tests/Feature/FooTest.php
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
-# Targeted test runs: at most HEAVY_SLOTS (default 3) at once host-wide; every other command (batches, audits,
-# builds): their own lane of HEAVY_BATCH_SLOTS (default 1). Each at nice 19. One waiter per lane polls
+# Targeted test runs: at most HEAVY_SLOTS (default 8) at once host-wide; every other command (batches, audits,
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. One waiter per lane polls
 # for a free slot at a time. The kernel does not guarantee waiter order.
-# While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted in either lane.
+# Owner lane: 1 extra slot for a person's own runs (typed in a terminal, or HEAVY_OWNER=1). Agents never take it.
+# While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted, except in the owner lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
 set -u
 usage() {
@@ -80,6 +81,14 @@ cancel_detached() {
   setsid --wait "$script" --finish-cancel "$run" "$$" 8>&- 9>&-
   exit 143
 }
+
+# A person's own run: typed in a terminal outside any coding agent. HEAVY_OWNER=1 or 0 overrides the guess.
+# Exported, so --detach (whose output is a log file) keeps the answer.
+if [ -z "${HEAVY_OWNER:-}" ]; then
+  HEAVY_OWNER=0
+  [ -t 1 ] && [ -z "${CLAUDECODE:-}${CODEX_THREAD_ID:-}${CODEX_CI:-}${AI_AGENT:-}${GEMINI_CLI:-}${QWEN_CODE:-}" ] && HEAVY_OWNER=1
+fi
+export HEAVY_OWNER
 
 detached=0
 progress="${HEAVY_PROGRESS:-60}"
@@ -304,11 +313,12 @@ for i in "${!args[@]}"; do
 done
 
 dir="${HEAVY_DIR:-/tmp/heavy-slots}"
-# Two lanes: targeted test runs ("test", HEAVY_SLOTS, default 3) and everything else — wrapper scripts,
-# audits, batches, builds ("batch", HEAVY_BATCH_SLOTS, default 1) — so a long batch never blocks a targeted test.
-if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-3}"
-else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-1}"; fi
-poll="${HEAVY_POLL:-5}"
+# Two shared lanes: targeted test runs ("test", HEAVY_SLOTS, default 8) and everything else — wrapper scripts,
+# audits, batches, builds ("batch", HEAVY_BATCH_SLOTS, default 3) — so a long batch never blocks a targeted test.
+if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-8}"
+else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-3}"; fi
+if [ "$HEAVY_OWNER" = 1 ]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
+poll="${HEAVY_POLL:-1}"
 queue_sleep() {
   # Bash handles a TERM trap immediately while waiting on an async child.
   sleep "$1" 8>&- &
@@ -377,7 +387,7 @@ report_if_due() {
 }
 while :; do
   # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
-  if [ -e "$dir/PAUSE" ]; then
+  if [ "$lane" != owner ] && [ -e "$dir/PAUSE" ]; then
     [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
     report_if_due
     queue_sleep "$poll"; continue

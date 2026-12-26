@@ -27,3 +27,11 @@ jobs:
             python3 -m py_compile "$f" || fail=1
           done < <(find scripts skills kimi-skills -name '*.py' -type f)
           exit $fail
+
+  heavy-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the heavy queue
+        run: bash scripts/heavy-test.sh
