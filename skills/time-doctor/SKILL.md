@@ -16,6 +16,9 @@ Nobody should have to tell you that 20 minutes for a small change is wrong. The 
 - **Past runs:** `python3 <this folder>/scripts/time_waste.py [--days 14] [--project <text>]` ranks classes, repeated commands and time complaints in about a minute. It reads transcripts, so it picks the target; it proves nothing. `--self-test` checks it.
 - **This step:** split it by phase (queue, setup, dependencies, codegen, compile, tests, packaging, transfer, waiting). Use the tool's own report (test runner timings, `gradlew --profile`, `flutter build -v`, `--durations`, `--profile`), else `time` per phase or `ts -s` on the log.
 - **Load:** note `uptime` and `nproc`. Load above the core count slows everything; record it beside each number.
+- **CPU against wall time, first.** Compare them for one run (`/usr/bin/time -v`, or `user`+`sys` against `real`). CPU far below wall means the run is waiting, not working: sample open sockets and database lock waits before touching code. Both are invisible to a test profiler.
+- **Queue apart from run.** Behind a queueing wrapper, report the two separately (its "slot acquired" line). `time_waste.py` counts both together.
+- **Three runs per input before you trust a phase table.** One run hides stalls. Your own overlapping runs can block each other too; check that before blaming the code.
 - **Name the longest chain,** not the sum. Only shortening that chain saves time; fix its biggest phase first.
 - Write down: command, commit, per-phase seconds, test count, load.
 
@@ -27,6 +30,8 @@ Nobody should have to tell you that 20 minutes for a small change is wrong. The 
 | **Test run** | Shard by independent files to the free cores (separate DB/port per shard); select by a dependency map that **fails closed** to the full suite (shared or unmapped code, migrations, config, dependencies, test infrastructure, money/auth/sync, stale map, empty selection); list the 10 slowest tests; do setup once (shared fixture, in-memory or tmpfs DB); fake timers or a condition wait in place of real sleeps |
 | **Waiting** (`sleep N`, polling, watching a log) | Wait on the condition (`until <check>; do sleep 2; done` with a deadline, or the tool's `wait`/`--wait`); run it in the background with a notification and do other work meanwhile |
 | **Serial steps** that don't consume each other's output | Start them in the same turn. A check (test, review, screenshot) holds only the step that can't be undone |
+| **Hidden outbound call** (CPU low, a socket to an outside host) | Turn the feature off in the test config, or fake it at the layer that really makes the call. Then check whether live pages make the same call: that is a finding for the owner |
+| **Runs blocking each other** (lock waits on a shared table, failures that come and go) | Stop writing the shared row in tests, or give each run its own database. More parallel runs make it worse |
 | **Repeated setup** (install, emulator boot, login, seed, codegen) | Keep it warm and reuse it; skip when a hash of its inputs is unchanged |
 | **Contention** (load above cores, lock or heavy-run queue) | Fewer parallel jobs, targeted runs, the host's queueing wrapper. More workers on a saturated host makes it slower |
 | **Not running** (approval prompts) | Run long work in the background; propose an allowlist entry for safe repeated commands (needs a yes) |
@@ -49,8 +54,7 @@ This changes how long to wait, never **whether** to deploy. A deploy, its timing
 - **Do at once, then report:** reversible changes inside the current task's repo and branch: caching, parallel flags, splitting a suite, replacing sleeps, a persistent build dir the task owns.
 - **Ask first,** one yes/no question with the numbers: CI or runner config, production, shared host settings and services, global tool or agent config, new paid anything, deleting caches or data others use.
 - **Never buy time by weakening:** no deleted, skipped or loosened tests; no dropped checks; no shorter timeout that hides a failure; no narrowing selection by guess.
-- **Never go around the host's queue** (a wrapper for heavy runs, a lock, a pause file). Put the faster command through it as one job. If it refuses the command or keeps it waiting, say so and report queue time and run time separately; a time won by skipping the queue is not a speed-up.
-- **Keep the host's queue.** If the project or user runs heavy work through a queueing wrapper, every run goes through it, your faster version and your measurements included. Going around it is jumping the queue, not a speed-up. If the wrapper refuses or holds the run, say so and report queue time and run time separately.
+- **Never go around the host's queue** (a wrapper for heavy runs, a lock, a pause file). Put the faster command through it as one job. If it refuses the command or keeps it waiting, say so and report queue time and run time separately; a time won by skipping the queue is not a speed-up. If measuring would hold up other people in a long queue, stop, and report how many runs you got.
 - **Never overload a shared host:** look at load and cores before adding parallelism, and lower your own priority (`nice`). Stop only processes you started.
 
 ## 4. Prove it
