@@ -11,7 +11,7 @@ Scripts are in `~/.claude/skills/skill-loop/scripts/`. They need the `reflect` s
 
 ## What runs without asking
 
-1. **Free:** `python3 -I <scripts>/waste.py <transcript-or-stream.jsonl>` on the slow run you just saw. Session transcripts are in `~/.claude/projects/<project>/`. No model runs.
+1. **Free:** `python3 -I <scripts>/history.py [--skill NAME]` for what all past runs share, and `python3 -I <scripts>/waste.py <transcript-or-stream.jsonl>` on the slow run you just saw. Session transcripts are in `~/.claude/projects/<project>/`. No model runs.
 2. **Small:** if waste shows, state the budget first ("measuring, up to $1") and go. This covers steps 1-3, old skill only.
 
 **Ask first** before the comparison (steps 5-6), with one total for both jobs, runs and judges together. Also ask to spend beyond a stated budget, to use a model dearer than the one stated, or to replace the live skill. Never edit the live skill during the loop.
@@ -27,7 +27,19 @@ Scripts are in `~/.claude/skills/skill-loop/scripts/`. They need the `reflect` s
 
 ## The loop
 
-**0. Is the waste real?** Before paying for anything, run `waste.py` on 3 or more real past runs of the skill and name the waste with its seconds or tokens. Only runs of the current version count: for a new or just-edited skill with fewer than 3, read what there is, report it and stop. Judge the most it could save: under 10% of a typical run, stop here. The job must then **reproduce that waste**; a small made-up job usually does not, and tuning on it proves nothing.
+**0. Is the waste real?** Before paying for anything, look twice: `history.py --skill NAME` across all runs, then `waste.py` on 3 or more real past runs. Name the waste with its seconds or tokens. Only runs of the current version count: for a new or just-edited skill with fewer than 3, read what there is, report it and stop. Judge the most it could save: under 10% of a typical run, stop here. The job must then **reproduce that waste**; a small made-up job usually does not, and tuning on it proves nothing.
+
+Clean flags on single runs are not enough to say "no waste": the largest costs look normal in every run and only show across them. Answer each row with a number first:
+
+| Look for | Shown by | Usual fix |
+|---|---|---|
+| **Old conversation read again every turn** (the skill starts late in a long session) | `history.py`: loaded at start, share of tokens | Hand the skill to a fresh worker with a short brief (the ask in the user's words, branch or diff, paths) when it does not need the conversation; else suggest clearing first |
+| **The same steps improvised in most runs** | `history.py`: scripts written on the spot, commands in most runs | Read 3 of them. If they do the same thing, ship one script with the skill |
+| **Its own files opened by most runs, or twice in one** | `history.py`: skill files opened | Move the part always needed into `SKILL.md`, split off the rest, name the exact section |
+| **Time inside tools, not the skill** (builds, tests, queues) | `history.py`: in tools; `waste.py`: long `run` | Not this skill's text: hand it to `time-doctor` with the command and seconds |
+| **Pauses with nothing to do meanwhile** | `waste.py`: sleep/poll | Condition wait, or start the slow part first and work beside it |
+
+`bench.py` starts every run in a fresh session, so it cannot measure the first row. Prove that one by doing the same job both ways from the same long session (paid: ask first), and check that the fresh worker lost no fact it needed.
 
 **1. Set up.** A job folder holds `prompt.md` (a real task the skill was used for), `rubric.md` (3 to 5 yes/no checks and a 1-5 score), optional `fixture/` (the files it starts from) and `check.sh` (machine check; `$FINAL` is the answer file; exit 0 passes). Make a second job folder now and keep it closed: the held-out one. State the budget and the run count (3 pairs, two jobs = 12 runs, plus 12 judge calls).
 
