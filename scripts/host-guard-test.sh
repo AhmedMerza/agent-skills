@@ -22,13 +22,31 @@ pf=$(HOST_GUARD_STATE_DIR="$t/pf" HOST_GUARD_LOAD=10 HOST_GUARD_NOTIFY=0 HEAVY_D
 [ "$pf_rc" = 2 ] || abort "$guard_sh did not refuse test mode without HOST_GUARD_CONFIG (exit $pf_rc)"
 [ ! -e "$t/pf/state.json" ] || abort "refused run still wrote state"
 
-# Fake glab: only the legacy resume path calls it now (runners paused by older guard versions).
+# Fake glab for queue lookups and the legacy resume path.
 cat > "$t/glab" <<'G'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 [ "$1" = api ] && shift
 if [ "$1" = -X ]; then echo "PUT ${3} ${5}" >> "$FAKE_PUTS"; echo '{}'; exit 0; fi
-echo '[]'
+case "$1" in
+  runners/4)  echo '{"projects":[{"id":148},{"id":151}],"tag_list":["browser","mr"],"run_untagged":false}' ;;
+  runners/5)  echo '{"projects":[{"id":151}],"tag_list":["browser"],"run_untagged":false}' ;;
+  runners/3)  echo '{"projects":[{"id":148}],"tag_list":[],"run_untagged":true}' ;;
+  runners/13) echo '{"projects":[{"id":151}],"tag_list":["native"],"run_untagged":false}' ;;
+  'projects/148/jobs?scope%5B%5D=pending&per_page=100')
+    case "${FAKE_QUEUE:-}" in
+      backlog) echo '[{"tag_list":[]}]' ;;
+      fail) exit 1 ;;
+      *) echo '[]' ;;
+    esac ;;
+  'projects/151/jobs?scope%5B%5D=pending&per_page=100')
+    case "${FAKE_QUEUE:-}" in
+      backlog|fail) echo '[{"tag_list":["browser","mr"]},{"tag_list":["mr","browser"]},{"tag_list":["browser","extra"]},{"tag_list":[]}]' ;;
+      tie) echo '[{"tag_list":["browser"]}]' ;;
+      *) echo '[]' ;;
+    esac ;;
+  *) exit 1 ;;
+esac
 G
 chmod +x "$t/glab"; cp "$t/glab" "$t/bin/glab"
 # config.toml shaped like the real one: runner ids and limits as on the host, fake tokens, sub-tables.
@@ -96,6 +114,22 @@ mkcfg 13=2 4=6 > "$CFG"; python3 -c "import json,hashlib,sys;p=sys.argv[1];s=jso
 cp "$CFG" "$t/before.toml"; guard 10; guard 10
 cmp -s "$CFG" "$t/before.toml" || fail "(e) wrote a runner whose limit was already back"
 grep -q "runner 4: gone or limit already >= 6" "$t/state/guard.log" || fail "(e) no drop log for runner 4"
+
+# A matching backlog moves #4 ahead of #5 and #3. Each shared project is read once.
+reset; guard 150; guard 150; guard 150; guard 150; guard 10
+: > "$FAKE_LOG"
+FAKE_QUEUE=backlog guard 10
+is_cfg 13=2 3=1 5=1 || fail "(queue) expected only runner 4 restored: $(showdiff)"
+[ "$(grep -c 'api projects/' "$FAKE_LOG")" = 2 ] || fail "(queue) shared project jobs fetched more than once"
+# The same queue falls back to #5 if a lookup fails, even with usable data from project 151.
+reset; guard 150; guard 150; guard 150; guard 150; guard 10
+FAKE_QUEUE=fail guard 10
+is_cfg 13=2 4=3 3=1 || fail "(queue) expected runner 5 on API failure: $(showdiff)"
+grep -q 'queue lookup failed' "$t/state/guard.log" || fail "(queue) failed lookup was not exercised"
+# Both #4 and #5 can run the single browser-tagged job.
+reset; guard 150; guard 150; guard 150; guard 150; guard 10
+FAKE_QUEUE=tie guard 10
+is_cfg 13=2 4=3 3=1 || fail "(queue) expected runner 5 on a tie: $(showdiff)"
 
 # (c) no lane ever reaches 0: many high runs, targets of 0 for every runner
 reset
