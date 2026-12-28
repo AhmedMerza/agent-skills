@@ -95,14 +95,49 @@ guard 150
 is_cfg 13=2 4=3 3=1 5=1 || fail "(b) limits after 4th high run: $(showdiff)"
 grep -q "^  limit = 8$" "$CFG" && ! grep -q "runner 6 limit" "$t/state/guard.log" || fail "(b) runner 6 (limit 8) touched by default targets"
 [ "$(ls "$t"/state/config.toml.bak-* | wc -l)" = 1 ] || fail "(b) more than one backup in one episode"
+
+# Half-step restore: 4 -> 6 -> 7 -> 8, one step per two calm runs.
+reset; mkcfg 4=8 > "$CFG"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150
+is_cfg 4=4 || fail "(half) setup did not lower runner 4 to 4: $(showdiff)"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10
+is_cfg 4=6 || fail "(half) 4 did not restore 4->6: $(showdiff)"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10
+is_cfg 4=7 || fail "(half) 4 did not restore 6->7: $(showdiff)"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10
+is_cfg 4=8 || fail "(half) 4 did not restore 7->8: $(showdiff)"
+
+# A lane one below its original limit reaches the original in one step.
+reset; mkcfg 4=8 > "$CFG"
+HOST_GUARD_LIMITS=4:7 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:7 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:7 HOST_GUARD_LIMITS_HIGH= guard 150
+HOST_GUARD_LIMITS=4:7 HOST_GUARD_LIMITS_HIGH= guard 10; HOST_GUARD_LIMITS=4:7 HOST_GUARD_LIMITS_HIGH= guard 10
+is_cfg 4=8 || fail "(half) orig-1 lane did not restore in one step: $(showdiff)"
+
+# A high-load run after a half-step lowers from the current value, not the original.
+reset; mkcfg 4=8 > "$CFG"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 10
+is_cfg 4=6 || fail "(half) setup did not restore 4->6 before spike: $(showdiff)"
+HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150; HOST_GUARD_LIMITS=4:4 HOST_GUARD_LIMITS_HIGH= guard 150
+is_cfg 4=4 || fail "(half) high load did not cut from current 6 to 4: $(showdiff)"
+
 # (e) staggered restore at load < 60 twice: one runner per run, reverse order (5,3,4,13), then byte-identical
+reset; guard 150; guard 150; guard 150; guard 150
 guard 10                        # lo=1: nothing
 is_cfg 13=2 4=3 3=1 5=1 || fail "(e) restored at lo=1"
 guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restore #1 (5): $(showdiff)"
 guard 150                       # spike mid-restore: lo resets
 guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restored after spike at lo=1"
 guard 10; is_cfg 13=2 4=3 || fail "(e) restore #2 (3): $(showdiff)"
-guard 10; is_cfg 13=2 || fail "(e) restore #3 (4): $(showdiff)"
+guard 10; is_cfg 13=2 4=3 || fail "(e) restored without the second calm run"
+guard 10; is_cfg 13=2 4=5 || fail "(e) restore #3 (4 half-step): $(showdiff)"
+guard 10; is_cfg 13=2 4=5 || fail "(e) restored without the second calm run"
+guard 10; is_cfg 13=2 || fail "(e) restore #4 (4): $(showdiff)"
+guard 10; is_cfg 13=2 || fail "(e) restored without the second calm run"
+guard 10; is_cfg 13=4 || fail "(e) restore #5 (13 half-step): $(showdiff)"
+guard 10; is_cfg 13=4 || fail "(e) restored without the second calm run"
+guard 10; is_cfg 13=5 || fail "(e) restore #6 (13): $(showdiff)"
+guard 10; is_cfg 13=5 || fail "(e) restored without the second calm run"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) not byte-identical to the original after the last restore"
 grep -q '"limits": {}' "$t/state/state.json" && ! grep -q cfg_sha "$t/state/state.json" || fail "(e) state not cleared: $(cat "$t/state/state.json")"
 [ ! -e "$t/heavy/PAUSE" ] || fail "(e) PAUSE not removed"
@@ -119,17 +154,17 @@ grep -q "runner 4: gone or limit already >= 6" "$t/state/guard.log" || fail "(e)
 reset; guard 150; guard 150; guard 150; guard 150; guard 10
 : > "$FAKE_LOG"
 FAKE_QUEUE=backlog guard 10
-is_cfg 13=2 3=1 5=1 || fail "(queue) expected only runner 4 restored: $(showdiff)"
+is_cfg 13=2 3=1 4=5 5=1 || fail "(queue) expected one half-step on runner 4: $(showdiff)"
 [ "$(grep -c 'api projects/' "$FAKE_LOG")" = 2 ] || fail "(queue) shared project jobs fetched more than once"
 # The same queue falls back to #5 if a lookup fails, even with usable data from project 151.
 reset; guard 150; guard 150; guard 150; guard 150; guard 10
 FAKE_QUEUE=fail guard 10
-is_cfg 13=2 4=3 3=1 || fail "(queue) expected runner 5 on API failure: $(showdiff)"
+is_cfg 13=2 4=3 3=1 5=2 || fail "(queue) expected one half-step on runner 5 on API failure: $(showdiff)"
 grep -q 'queue lookup failed' "$t/state/guard.log" || fail "(queue) failed lookup was not exercised"
 # Both #4 and #5 can run the single browser-tagged job.
 reset; guard 150; guard 150; guard 150; guard 150; guard 10
 FAKE_QUEUE=tie guard 10
-is_cfg 13=2 4=3 3=1 || fail "(queue) expected runner 5 on a tie: $(showdiff)"
+is_cfg 13=2 4=3 3=1 5=2 || fail "(queue) expected one half-step on runner 5 on a tie: $(showdiff)"
 
 # (c) no lane ever reaches 0: many high runs, targets of 0 for every runner
 reset
@@ -169,7 +204,7 @@ is_cfg 13=2 4=3 || fail "disk low: limits wrong: $(showdiff)"
 grep -q "ALERT: disk free 20.0 GB < 30" "$t/state/guard.log" || fail "no disk ALERT line in log"
 HOST_GUARD_DISK_FREE_GB=35 guard 10; HOST_GUARD_DISK_FREE_GB=35 guard 10
 [ -e "$t/heavy/PAUSE" ] && is_cfg 13=2 4=3 || fail "disk 35 (hysteresis band) restored"
-for _ in 1 2 3 4; do HOST_GUARD_DISK_FREE_GB=45 guard 10; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do HOST_GUARD_DISK_FREE_GB=45 guard 10; done
 [ ! -e "$t/heavy/PAUSE" ] || fail "disk 45: PAUSE not removed"
 cmp -s "$CFG" "$t/orig.toml" || fail "disk 45: limits not restored: $(diff "$t/orig.toml" "$CFG" | head -4 | tr '\n' ' ')"
 reset; guard 150; guard 150
