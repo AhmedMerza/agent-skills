@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Rank where time went in local Claude Code history (~/.claude/projects/**/*.jsonl).
+"""Rank where time went in local Claude Code and Codex history.
 
 Read-only, standard library only. Numbers are estimates from transcript timestamps:
 use them to choose what to measure, never as the proof of a fix.
 """
-import argparse, glob, json, os, re, shutil, sys, tempfile, time
+import argparse, contextlib, glob, io, json, os, re, shutil, sys, tempfile, time
 from collections import defaultdict
 from datetime import datetime, timezone
 from multiprocessing import Pool
 
-WAIT, PROMPT = 'waiting', 'not running (approval prompt, stall or stopped session)'
+WAIT, PROMPT = 'waiting', 'not running (approval prompt or stall)'
+STOPPED = 'stopped session (over 1 h, nobody waited)'
+LONG_SLEEP = 30  # seconds: shorter pauses are usually pacing a device or a poll
 # First match wins, so a command that builds and then greps counts as a build.
 CLASSES = [(n, re.compile(r'^(?:(?:php|npx|bunx|node|bash|sh|python3?|-m|-d\S*) )*(?:' + p + r')', re.I)) for n, p in [
     ('windows/installer build', r'flutter build (windows|msix)|(dart run )?msix:|iscc\b|makensis\b|msbuild\b|\S+\.iss\b'),
@@ -153,7 +155,7 @@ def attribute(cmd, seconds, timeout_ms=None, rejected=False, background=False):
     if not background:
         # A foreground call is killed at its timeout, so longer than that means it was not running.
         if rejected or seconds > (timeout_ms or 120000) / 1000 + 20 or (all_quick and not loop and not watcher and seconds > 60):
-            return [(PROMPT, sig, seconds)]
+            return [(STOPPED if seconds > 3600 else PROMPT, sig, seconds)]
     if (loop or watcher) and not real:
         inner = next((s for s in work if os.path.basename(s[0]) not in ('tail', 'grep', 'wait', 'break')), best)
         return [(WAIT, ('loop: ' if loop else 'watch: ') + (signature(inner) if work else 'sleep'), seconds)]
@@ -244,6 +246,52 @@ def read_file(job):
     return calls, complaints, partial, os.path.getmtime(path)
 
 
+def read_codex(job):
+    """Codex rollouts log each command with its own start and end, whatever turn it finished in."""
+    path, cutoff, deadline = job
+    if time.time() > deadline:
+        return None
+    calls, partial, project, asleep = [], False, 'codex', {}
+    try:
+        fh = open(path, errors='replace')
+    except OSError:
+        return None
+    with fh:
+        for n, line in enumerate(fh):
+            if n % 200 == 0 and time.time() > deadline:
+                partial = True
+                break
+            command, pause = '"CommandExecution"' in line, '"function_call"' in line and '"name":"sleep"' in line
+            woke = asleep and '"function_call_output"' in line
+            if not (n == 0 or command or pause or woke) or len(line) > 3_000_000:
+                continue
+            try:
+                d = json.loads(line)
+                p, t = d['payload'], ts(d['timestamp'])
+                if n == 0:
+                    project = 'codex ' + os.path.basename(p.get('cwd') or '')
+                elif t < cutoff:
+                    continue
+                elif pause and p.get('name') == 'sleep':
+                    asleep[p['call_id']] = t
+                elif woke and p.get('call_id') in asleep:  # real length: a message can end a pause early
+                    start = asleep.pop(p['call_id'])
+                    calls.append((p['call_id'], start, t, project, False, True, [(WAIT, 'fixed sleep, then (agent clock)', t - start)]))
+                elif command and (p.get('item') or {}).get('type') == 'CommandExecution':
+                    start, end, cmd = p['started_at_ms'] / 1000, p['completed_at_ms'] / 1000, p['item']['command']
+                    cmd = cmd[-1] if isinstance(cmd, list) else str(cmd)
+                    # no foreground timeout to compare with, so nothing here is called a prompt or a stall
+                    calls.append((p['item']['id'], start, end, project, False, 'sleep' in cmd,
+                                  attribute(cmd, max(0.0, end - start), timeout_ms=float('inf'))))
+            except (ValueError, KeyError, TypeError, IndexError):
+                continue
+    return calls, [], partial, os.path.getmtime(path)
+
+
+def read_any(job):
+    return (read_codex if job[0] else read_file)(job[1:])
+
+
 def wall(spans):
     """Union of intervals: parallel sessions waiting at the same moment count once."""
     total, end = 0.0, 0.0
@@ -258,16 +306,21 @@ def pct(sorted_values, p):
     return sorted_values[min(len(sorted_values) - 1, int(len(sorted_values) * p))]
 
 
-def mine(root, days, project, budget, workers):
+def mine(root, days, project, budget, workers, codex=None):
     started = time.time()
     cutoff, deadline = started - days * 86400, started + budget
-    files = [f for f in glob.glob(os.path.join(root, '**', '*.jsonl'), recursive=True)
+    files = [(False, f) for f in glob.glob(os.path.join(root, '**', '*.jsonl'), recursive=True)
              if os.path.getmtime(f) > cutoff and (not project or project in os.path.relpath(f, root))]
-    files.sort(key=os.path.getmtime, reverse=True)
-    jobs = [(f, cutoff, deadline) for f in files]
+    for f in glob.glob(os.path.join(codex, '**', '*.jsonl'), recursive=True) if codex else ():
+        if os.path.getmtime(f) > cutoff:
+            with open(f, errors='replace') as fh:
+                if not project or project in fh.readline(4000):  # the first line holds the working folder
+                    files.append((True, f))
+    files.sort(key=lambda x: os.path.getmtime(x[1]), reverse=True)
+    jobs = [(is_codex, f, cutoff, deadline) for is_codex, f in files]
     seen, calls, complaints, done, partial, oldest = set(), [], {}, 0, 0, started
     with Pool(max(1, workers)) as pool:
-        for r in pool.imap_unordered(read_file, jobs, chunksize=1):
+        for r in pool.imap_unordered(read_any, jobs, chunksize=1):
             if r is None:
                 continue
             done += 1
@@ -279,7 +332,7 @@ def mine(root, days, project, budget, workers):
                     calls.append(c)
             for t, p, text in r[1]:
                 complaints.setdefault(text[:80], (t, p, text))
-    return {'files': len(files), 'read': done, 'partial': partial, 'oldest': oldest,
+    return {'files': len(files), 'codex': sum(c for c, _ in files), 'read': done, 'partial': partial, 'oldest': oldest,
             'seconds': time.time() - started, 'calls': calls,
             'complaints': sorted(complaints.values(), reverse=True)}
 
@@ -296,22 +349,34 @@ def report(data, days, top):
                 classes[cls][0].append(sec)
                 spans[cls].append((at, at + sec))
             at += sec
-            if cls != PROMPT and not (bg and cls == WAIT):  # a background wait blocks nobody: that is the fix
+            if cls not in (PROMPT, STOPPED) and not (bg and cls == WAIT):  # a background wait blocks nobody: that is the fix
                 groups[(cls, sig)].append(sec)
     day = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d %H:%M')
-    print(f"Coverage: {data['read']}/{data['files']} transcript files from the last {days} days, newest first, "
-          f"{len(data['calls'])} Bash calls, {data['seconds']:.0f}s.")
+    print(f"Coverage: {data['read']}/{data['files']} transcript files ({data['codex']} Codex) from the last {days} days, newest first, "
+          f"{len(data['calls'])} shell commands, {data['seconds']:.0f}s.")
     if data['read'] < data['files'] or data['partial']:
         print(f"INCOMPLETE: time cap hit ({data['files'] - data['read']} files unread, {data['partial']} cut short); "
               f"read back to files last written {day(data['oldest'])}Z. Use --budget or --project.")
-    print('Only Claude Code Bash calls. "summed" adds parallel sessions; "wall" counts overlapping time once.')
+    print('"summed" adds parallel sessions; "wall" counts overlapping time once.')
     print('\n| class | calls | summed h | wall h | p50 s | p90 s | background h |\n|---|--:|--:|--:|--:|--:|--:|')
     for cls, (fg, bg) in sorted(classes.items(), key=lambda kv: -(sum(kv[1][0]) + kv[1][1])):
         q = sorted(fg) or [0]
         print(f'| {cls} | {len(fg)} | {sum(fg) / 3600:.1f} | {wall(spans[cls]) / 3600:.1f} | '
               f'{pct(q, .5):.0f} | {pct(q, .9):.0f} | {bg / 3600:.1f} |')
+    pauses = [(sec, sig, c[3]) for c in data['calls'] if not c[4] for cls, sig, sec in c[6]
+              if cls == WAIT and sig.startswith('fixed sleep') and sec >= LONG_SLEEP]
+    if pauses:
+        by = defaultdict(lambda: [0, 0.0])
+        for sec, _, where in pauses:
+            key = re.split(r'-+worktrees', where)[0][-40:]
+            by[key][0] += 1
+            by[key][1] += sec
+        print(f'\nBlind waits: {len(pauses)} fixed sleeps of {LONG_SLEEP}+ s in the foreground, {sum(p[0] for p in pauses) / 3600:.1f} h. '
+              'Not all of it is waste: read what they waited for. The loss is the time after it was ready, and one model turn per pause.')
+        for key, (n, sec) in sorted(by.items(), key=lambda kv: -kv[1][1])[:6]:
+            print(f'- {sec / 3600:.1f} h in {n}: {key}')
     print(f'\n{mentions} calls only mention "sleep" (text, file content): counted by what they ran, not as waiting.')
-    print('\nSlowest repeated commands (run 2+ times, by total; prompt waits excluded)')
+    print('\nSlowest repeated commands (run 2+ times, by total; stalls excluded)')
     print('| total h | runs | p50 s | max s | class | command |\n|--:|--:|--:|--:|---|---|')
     repeated = [(sum(v), sorted(v), k) for k, v in groups.items() if len(v) > 1 and k[0] not in ('other', 'git')]
     for total, v, (cls, sig) in sorted(repeated, reverse=True)[:top]:
@@ -331,7 +396,7 @@ def self_test():
     assert one("cat > a.sh <<'EOF'\nsleep 600\nflutter test\nEOF", 1)[0][0] == 'other'
     assert one('export A=1; until curl -s x; do sleep 5; done', 50)[0][1] == 'loop: curl -s x'
     assert [p[0] for p in one('sleep 2; heavy flutter test test/a_test.dart', 60)] == [WAIT, 'tests']
-    assert one('git status', 3600)[0][0] == PROMPT
+    assert one('git status', 3600)[0][0] == PROMPT and one('git status', 9000)[0][0] == STOPPED
     assert one('heavy flutter build apk --debug', 590, timeout_ms=600000)[0][0] == 'android build'
     assert one('ssh box "cd x && flutter build windows"', 100)[0][0] == 'windows/installer build'
     a = one('cd /w/a && heavy php artisan test tests/A.php --filter=x1', 9)[0][1]
@@ -396,6 +461,27 @@ def self_test():
         got = sorted((c[4], c[6][0][0], round(c[6][0][2])) for c in data['calls'])
         assert got == [(False, PROMPT, 5), (False, 'tests', 60), (True, 'tests', 300)], got
         assert len(data['complaints']) == 1 and data['read'] == 2
+        os.makedirs(f'{d}/codex')
+        ms = int((now - 3000) * 1000)
+        stamp = lambda s: datetime.fromtimestamp(now - 2900 + s, timezone.utc).isoformat()
+        rows = [{'type': 'session_meta', 'payload': {'cwd': '/w/shop'}},
+                {'type': 'event_msg', 'payload': {'type': 'item_completed', 'started_at_ms': ms, 'completed_at_ms': ms + 400_000,
+                                                  'item': {'type': 'CommandExecution', 'id': 'e1', 'command': ['/bin/sh', '-lc', 'npm test']}}},
+                {'type': 'event_msg', 'payload': {'type': 'item_completed', 'started_at_ms': ms, 'completed_at_ms': ms + 45_000,
+                                                  'item': {'type': 'CommandExecution', 'id': 'e2', 'command': ['/bin/sh', '-lc', 'sleep 45; cat log']}}},
+                {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'sleep', 'call_id': 'c1', 'arguments': '{"duration_ms":600000}'}},
+                {'type': 'response_item', 'payload': {'type': 'function_call_output', 'call_id': 'c1', 'output': ''}}]
+        for name in ('r1', 'r2'):  # a resumed rollout repeats earlier items
+            with open(f'{d}/codex/{name}.jsonl', 'w') as f:
+                f.writelines(json.dumps({'timestamp': stamp(60 * (row is rows[-1])), **row}, separators=(',', ':')) + '\n' for row in rows)
+        both = mine(f'{d}/projects', 1, None, 30, 2, f'{d}/codex')
+        got = sorted((c[6][0][0], round(c[6][0][2])) for c in both['calls'] if c[3] == 'codex shop')
+        assert got == [('tests', 400), (WAIT, 45), (WAIT, 60)] and both['codex'] == 2, got
+        assert not mine(f'{d}/projects', 1, 'elsewhere', 30, 2, f'{d}/codex')['files']
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report(both, '1', 5)
+        assert 'Blind waits: 2 fixed sleeps' in out.getvalue(), out.getvalue()
         real, ticks = time.time, iter([0.0])
         time.time = lambda: next(ticks, 10.0)  # the cap passes after the file is opened
         try:
@@ -417,13 +503,14 @@ def main():
     ap.add_argument('--budget', type=float, default=60, help='stop reading after this many seconds')
     ap.add_argument('--workers', type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+    ap.add_argument('--codex-root', default=os.path.expanduser('~/.codex/sessions'), help='empty string skips Codex')
     ap.add_argument('--self-test', action='store_true')
     args = ap.parse_args()
     if hasattr(os, 'nice'):
         os.nice(10)
     if args.self_test:
         return self_test()
-    data = mine(args.root, args.days, args.project, args.budget, min(8, args.workers))
+    data = mine(args.root, args.days, args.project, args.budget, min(8, args.workers), args.codex_root)
     if not data['files']:
         sys.exit(f'No transcripts under {args.root} for these filters.')
     report(data, f'{args.days:g}', args.top)

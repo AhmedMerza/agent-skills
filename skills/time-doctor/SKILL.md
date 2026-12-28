@@ -13,12 +13,13 @@ Nobody should have to tell you that 20 minutes for a small change is wrong. The 
 
 ## 1. Measure before changing anything
 
-- **Past runs:** `python3 <this folder>/scripts/time_waste.py [--days 14] [--project <text>]` ranks classes, repeated commands and time complaints in about a minute. It reads transcripts, so it picks the target; it proves nothing. `--self-test` checks it.
+- **Past runs:** `python3 <this folder>/scripts/time_waste.py [--days 14] [--project <text>]` ranks classes, blind waits, repeated commands and time complaints in about a minute, over Claude Code and Codex sessions. Read its coverage line first: a source it did not read is a blind spot, not a zero. It reads transcripts, so it picks the target; it proves nothing. `--self-test` checks it.
 - **This step:** split it by phase (queue, setup, dependencies, codegen, compile, tests, packaging, transfer, waiting). Use the tool's own report (test runner timings, `gradlew --profile`, `flutter build -v`, `--durations`, `--profile`), else `time` per phase or `ts -s` on the log.
 - **Load:** note `uptime` and `nproc`. Load above the core count slows everything; record it beside each number.
 - **CPU against wall time, first.** Compare them for one run (`/usr/bin/time -v`, or `user`+`sys` against `real`). CPU far below wall means the run is waiting, not working: sample open sockets and database lock waits before touching code. Both are invisible to a test profiler.
 - **Queue apart from run.** Behind a queueing wrapper, report the two separately (its "slot acquired" line). `time_waste.py` counts both together.
 - **Three runs per input before you trust a phase table.** One run hides stalls. Your own overlapping runs can block each other too; check that before blaming the code.
+- **Look past the first answer.** One slow command is rarely the whole loss. Before saying "nothing to fix", put a number on each: the same command's total across all sessions; blind waits; queue and pause time; the tool's own duration against wall time (startup); the same command run again with nothing changed. Drop the ones that turn out small, and say so.
 - **Name the longest chain,** not the sum. Only shortening that chain saves time; fix its biggest phase first.
 - Write down: command, commit, per-phase seconds, test count, load.
 
@@ -28,7 +29,7 @@ Nobody should have to tell you that 20 minutes for a small change is wrong. The 
 |---|---|
 | **Cold rebuild** for a small change (fresh checkout, `clean`, new temp dir) | Keep one persistent build directory per target; dependency and compiler caches; incremental compile; drop the habitual `clean`. Separate packaging from compile, so an installer is re-packed only from a finished build and compile is skipped when its inputs didn't change |
 | **Test run** | Shard by independent files to the free cores (separate DB/port per shard); select by a dependency map that **fails closed** to the full suite (shared or unmapped code, migrations, config, dependencies, test infrastructure, money/auth/sync, stale map, empty selection); list the 10 slowest tests; do setup once (shared fixture, in-memory or tmpfs DB); fake timers or a condition wait in place of real sleeps |
-| **Waiting** (`sleep N`, polling, watching a log) | Wait on the condition (`until <check>; do sleep 2; done` with a deadline, or the tool's `wait`/`--wait`); run it in the background with a notification and do other work meanwhile |
+| **Waiting** (`sleep N`, polling, watching a log) | First name what it waited for: that job may be the thing to fix. Then wait on the condition (`until <check>; do sleep 2; done` with a deadline, or the tool's `wait`/`--wait`); run it in the background with a notification and do other work meanwhile |
 | **Serial steps** that don't consume each other's output | Start them in the same turn. A check (test, review, screenshot) holds only the step that can't be undone |
 | **Hidden outbound call** (CPU low, a socket to an outside host) | Turn the feature off in the test config, or fake it at the layer that really makes the call. Then check whether live pages make the same call: that is a finding for the owner |
 | **Runs blocking each other** (lock waits on a shared table, failures that come and go) | Stop writing the shared row in tests, or give each run its own database. More parallel runs make it worse |

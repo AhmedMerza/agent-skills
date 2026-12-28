@@ -27,6 +27,11 @@ jobs:
             python3 -m py_compile "$f" || fail=1
           done < <(find scripts skills kimi-skills -name '*.py' -type f)
           exit $fail
+      - name: Self-test the waste readers
+        run: |
+          python3 -I skills/time-doctor/scripts/time_waste.py --self-test
+          python3 -I skills/skill-loop/scripts/history.py --self-test
+          python3 -I skills/skill-loop/scripts/waste.py --self-test
 
   heavy-queue:
     runs-on: ubuntu-latest
