@@ -14,8 +14,8 @@
 #    If gitlab-runner rewrote config.toml (e.g. token rotation) while limits are lowered, the guard alerts and stops touching it.
 #    Recover: check the file, then delete cfg_sha from state.json.
 #    Writes HOST-LOAD-ALERT + desktop alert, lists dev servers (vite/node/next/artisan serve) older than 24 h (report only)
-#  * load < LOW (60) on 2 consecutive runs: restore ONE runner per run (reverse order of lowering, so the CI backlog
-#    does not flood in) to its saved limit; remove the heavy PAUSE file when nothing is left. Runners still in a legacy
+#  * load < LOW (60) on 2 consecutive runs: restore ONE runner per run to its saved limit, prioritizing the most
+#    matching pending jobs and using reverse lowering order for ties or missing queue data. Runners still in a legacy
 #    state 'paused' list (older versions paused runners via glab) are resumed the same way, one per run.
 #  * heavy PAUSE has its OWN release, independent of the runner list/resume below: 5-min load < HEAVY_RESUME_LOAD (70,
 #    HOST_GUARD_HEAVY_RESUME) on 2 consecutive runs (state 'hlo') and disk not low -> remove $HEAVY_DIR/PAUSE. Runners stay paused.
@@ -181,12 +181,65 @@ def set_limits(m):
     if not ch or not cfg_write(lines, ch, hashlib.sha256(b).hexdigest()): return []
     for i in ch: st['limits'].setdefault(str(i), lm[i][1])
     return [(i, lm[i][1], n) for i, n in ch.items()]
+def restore_priority(lm):
+    order = list(reversed(st['limits']))
+    fallback = order[0]
+    if len(order) == 1: return fallback
+    candidates = [k for k in order if int(k) in lm and lm[int(k)][1] < st['limits'][k]]
+    if not candidates: return fallback
+
+    deadline = time.monotonic() + 8
+    def get(endpoint):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: raise ValueError('time budget exceeded')
+        r = sh([GLAB, 'api', endpoint], t=min(2, remaining))
+        if r.returncode: raise ValueError(f'{endpoint} (glab exit {r.returncode})')
+        return json.loads(r.stdout)
+
+    def tags(value):
+        if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
+            raise ValueError('invalid tag list')
+        return set(value)
+
+    try:
+        runners = {}
+        for k in candidates:
+            r = get(f'runners/{k}')
+            projects = {p['id'] for p in r['projects']}
+            if not projects or not all(type(p) is int and p > 0 for p in projects):
+                raise ValueError(f'missing or invalid projects for runner {k}')
+            if not isinstance(r['run_untagged'], bool):
+                raise ValueError(f'invalid run_untagged for runner {k}')
+            runners[k] = projects, tags(r['tag_list']), r['run_untagged']
+
+        # Pending jobs are unassigned. Share each project queue across its runners and cap
+        # the run at two calls per candidate overall. A full page may hide matching jobs.
+        project_ids = dict.fromkeys(p for projects, _, _ in runners.values() for p in sorted(projects))
+        if len(project_ids) > len(candidates): raise ValueError('project lookup budget exceeded')
+        pending = {}
+        for p in project_ids:
+            jobs = get(f'projects/{p}/jobs?scope%5B%5D=pending&per_page=100')
+            if not isinstance(jobs, list) or len(jobs) >= 100:
+                raise ValueError(f'invalid or potentially truncated queue for project {p}')
+            pending[p] = [tags(job['tag_list']) for job in jobs]
+    except (KeyError, TypeError, ValueError) as e:
+        log(f'  queue lookup failed: {e}; using reverse lowering order')
+        return fallback
+
+    counts = {
+        k: sum(job <= runner_tags if job else untagged for p in projects for job in pending[p])
+        for k, (projects, runner_tags, untagged) in runners.items()
+    }
+    # max keeps the first candidate on a tie, preserving reverse lowering order.
+    winner = max(counts, key=counts.__getitem__)
+    return winner if counts[winner] else fallback
+
 def restore_one():
-    # restore the most recently lowered runner (one per run); returns a description or None
+    # restore one runner to its saved limit; returns a description or None
     b = cfg_read()
     if b is None: return None
     lines = b.splitlines(keepends=True); lm = cfg_limits(lines)
-    k = list(st['limits'])[-1]; i, old = int(k), st['limits'][k]
+    k = restore_priority(lm); i, old = int(k), st['limits'][k]
     if i not in lm or lm[i][1] >= old:
         log(f'  runner {i}: gone or limit already >= {old}; dropped from the restore list without a write')
     elif not cfg_write(lines, {i: old}, hashlib.sha256(b).hexdigest()): return None
@@ -224,8 +277,7 @@ if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
     elif st['hi'] == 3 and not st['disk_low']:
         alert(f'5-min load {load} > {HIGH:g} 3 runs; no runner limit left to lower (already lowered: {st["limits"]}; HOST_GUARD_KEEP and limit 1 are never lowered)')
 elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or st['heavy_paused']):
-    # staggered: ONE runner per run (legacy paused runners first, then limits in reverse order of lowering), so the
-    # queued backlog does not flood in at once; heavy PAUSE stays until both lists are empty. A load spike stops it.
+    # Staggered: ONE runner per run, legacy paused runners first. A load spike stops restores.
     done = []
     if st['paused']:   # legacy: runners paused through glab by older versions of this script
         i = st['paused'][-1]
