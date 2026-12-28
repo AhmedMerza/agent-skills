@@ -94,11 +94,52 @@ sample `(1−u, v)`**, or the lettering comes out mirrored.
 
 **Look:** HDR environment (Poly Haven or PMREM of the room), ACES tone mapping, a dark room with a
 spot pool per object, painted contact shadows under each object, fog or a curved backdrop so the
-floor never meets the wall in a hard line, a CSS vignette. A themed loader with copy in the brand's
+floor never meets the wall in a hard line, a vignette (CSS, or the colour grade below). A themed loader with copy in the brand's
 voice ("Hanging the shirts…"). Cap DPR at 2 and pause rendering when the tab is hidden.
 
 **HTML overlays vs the scene:** the camera moves on focus, so check that 3D geometry never
 lands behind the title/UI in any state. Hide or move the overlay per state (`body.is-focused`).
+
+### Making it look real — named techniques, in this order
+
+"Realistic", "premium" and "cinematic" are not instructions. Before building, turn them into named
+techniques from this table and write down which ones this scene needs. Light, surfaces and glow gave
+the big gains in a measured before/after; the rest are smaller and depend on the scene. Post effects
+cannot rescue a poor model or flat light.
+
+| Step | What to do | Use when |
+|---|---|---|
+| 1. Model | A real shape with bevelled edges (asset ladder above). Spend it on the hero product; background props barely show it | always |
+| 2. Repetition | `InstancedMesh` with varied scale, rotation and colour, so copies do not look copied | many similar objects |
+| 3. Light | HDR environment, one clear key light with a shadow, visible practical lights; choose the time of day on purpose | always |
+| 4. Surfaces | PBR maps with uneven roughness, normal detail and a little wear, floor first. Colour maps are sRGB; roughness, normal and metalness maps are not | always |
+| 5. Reflections | Planar reflection, blurred by roughness, weighted by fresnel, faded out on rough areas | wet, polished or glass floor that fills much of the frame |
+| 6. Glow | Bloom on real light sources only | screens, signs, lamps |
+| 7. Beams | Soft additive cone with dust, rain or steam in it | a visible lamp in haze |
+| 8. Colour grade | Gentle contrast and tint, vignette, fine grain (it also hides banding). Replaces the CSS vignette; never both | last |
+
+- **One screenshot per step, same camera**, each step behind a flag in `window.__app`, plus one with
+  each step switched off alone. Remove any step that does not visibly help.
+- **Pass order:** render → bloom → `OutputPass` (tone mapping and colour space, once) → grade. Use a
+  half-float target with `samples: 4`; the composer bypasses the canvas antialiasing.
+- **Set up the composer before tuning colours.** Moving from direct rendering to `OutputPass` changes
+  the picture with no effect on, because fog and background become tone-mapped too.
+- **Bloom threshold tests luminance, not emissive intensity.** Saturated pink, red and blue have low
+  luminance and may not bloom at 5×. Measure scene-linear luminance at the camera: light sources
+  clearly above the threshold, a lit white product below it.
+- **Clamp what feeds the bloom.** Tiny highlights on glossy parts can be hundreds of times brighter
+  than the lamp and wash out the product. In custom shaders clamp before `pow`/`sqrt`: one NaN pixel
+  turns the whole bloomed frame white.
+- **Do not count a light twice.** Where a planar reflection already shows the lamp, suppress that
+  light's own specular highlight, or a white blob sits on the reflection. Hide the floor and the
+  painted shadows during the mirror pass.
+- **Put a light just outside its fixture**, not inside it, or the fixture burns out.
+- **Scale fog with camera distance.** Portrait pulls the camera back, and unscaled fog turns phones
+  nearly black. Keep signs and lamps fully in frame there too.
+- **Cost:** the second scene draw (reflections) and bloom are the expensive steps. Measure frame time
+  at phone and desktop size; over 16 ms, first shrink those two buffers, then drop them. A desktop
+  GPU says nothing about a phone, so say so when no real phone was measured.
+- Keep product colours true: compare the graded product with the source photo.
 
 ## 2B. Mode B — Explorable world (state graph)
 
