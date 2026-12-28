@@ -39,6 +39,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `ui-audit` | Technical UI checks (a11y, perf, theming, responsive) → scored report. |
 | `break-ui` | Feed a component realistic worst-case data (long en/ar names, missing prices, huge counts) and report what breaks. |
 | `ui-polish` | Craft on one screen — type, color, spacing, interaction states. |
+| `ai-seo` | Can search engines and AI assistants read, trust and recommend this public site? Checks what crawlers really receive, company facts, answerable pages and outside mentions; fixes the causes. |
 | `ux-audit` | Does the page work for the human — friction, cognitive load. Ethics-gated. |
 | `validate-plan` | Adversarially stress-tests a plan before executing. Verdict: proceed/reconsider. |
 | `create-verification-skill` | Generates a repo's own `verify-<app>` skill (launch, doctor, drive, evidence, cleanup) plus a feature map, proven end to end once. `/ship-check` and `/qa-sweep` use it when present. |

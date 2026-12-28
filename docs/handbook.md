@@ -157,6 +157,7 @@ questions. Vue and Flutter are both covered everywhere.
 | `animate` | Adds physical, subtle motion to a UI target. Proposes ideas, implements the chosen one as a choreographed combo. Owns *all* motion — the others hand it over. | ✅ | ✅ |
 | `ui-polish` | Craft on one screen — type, colour, spacing, hierarchy, interaction states, UX copy, the invisible details. "It looks generic/unfinished." *(adapted from Emil Kowalski)* | ✅ | ✅ |
 | `ui-audit` | Technical quality checks on one target — a11y, performance, theming, responsive, interaction states, anti-patterns. Scored 0–4 per dimension with severities. | ✅ | ✅ |
+| `ai-seo` | Checks whether search engines and AI assistants can read, trust and recommend a public site: a bundled read-only script compares crawler and browser output, then facts, unbranded searches and outside mentions. Fixes on-site causes; lists the rest. Restraint-gated. | ✅ | ✅ |
 | `ux-audit` | Judges whether a page/flow actually works for its user via behavioral psychology tied to the page's one real goal. Advisory; ethics- and restraint-gated. | ✅ | ✅ |
 | `design-drift` | Whole-repo design-system health — token adoption as ratios, scales never built, duplicate component kits, icon sprawl, RTL safety. Then scaffolds the missing layer and guards it. | ✅ | ✅ |
 
