@@ -235,17 +235,22 @@ def restore_priority(lm):
     return winner if counts[winner] else fallback
 
 def restore_one():
-    # restore one runner to its saved limit; returns a description or None
+    # restore one runner by a ceiling half-step toward its saved limit; returns a description or None
     b = cfg_read()
     if b is None: return None
     lines = b.splitlines(keepends=True); lm = cfg_limits(lines)
-    k = restore_priority(lm); i, old = int(k), st['limits'][k]
-    if i not in lm or lm[i][1] >= old:
-        log(f'  runner {i}: gone or limit already >= {old}; dropped from the restore list without a write')
-    elif not cfg_write(lines, {i: old}, hashlib.sha256(b).hexdigest()): return None
-    del st['limits'][k]
+    k = restore_priority(lm); i, orig = int(k), st['limits'][k]
+    if i not in lm or lm[i][1] >= orig:
+        log(f'  runner {i}: gone or limit already >= {orig}; dropped from the restore list without a write')
+        del st['limits'][k]
+    else:
+        cur = lm[i][1]
+        new = min(orig, cur + max(1, (orig - cur + 1) // 2))
+        if not cfg_write(lines, {i: new}, hashlib.sha256(b).hexdigest()): return None
+        st['lo'] = 0
+        if new >= orig: del st['limits'][k]
     if not st['limits']: st.pop('cfg_sha', None)
-    return f'{i}->{old}'
+    return f'{i}->{orig if i not in lm or lm[i][1] >= orig else new}'
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
 if st['hlo'] >= 2 and not st['disk_low'] and st['heavy_paused']:
