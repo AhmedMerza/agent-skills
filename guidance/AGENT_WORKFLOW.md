@@ -11,6 +11,21 @@ Most weak choices are never noticed as choices: one line inside a bigger task, p
 
 Skip this for small fixes, and where the user already chose or one correct answer is known.
 
+## Clean every value that comes in
+
+Any code that takes data from people or other systems (forms, search boxes, Excel/CSV and PDF imports, APIs, webhooks, scans, pasted lists) removes invisible junk before it validates, compares or saves:
+
+- **Codes** (waybills, order numbers, SKUs, phones, emails, IDs, references): remove hidden characters anywhere in the value: direction marks (U+200E/F, U+061C, U+202A–E, U+2066–9), zero-width characters (U+200B–D, U+2060, U+FEFF), soft hyphens and control characters. Turn non-breaking spaces into normal ones, trim, and turn Arabic and Persian digits into 0–9.
+- **Names, notes and other text:** clean the two ends only. Inside the text these characters can be real (Persian joins, emoji, mixed Arabic and English).
+- **Never change** passwords, tokens, signatures, signed webhook bodies or file contents.
+- **Excel:** read codes as text. A number cell loses leading zeros and can turn a long code into `3.40624E+10`; reject a damaged code with its row number, never guess it.
+- **One shared cleaner per app**, called at each way in. Request middleware covers forms and search only: imports, jobs and commands skip it, so check they call the cleaner too. Frameworks' own trim is not enough (Laravel's misses U+202A–E and U+2066–9).
+- When adding it to an app with existing data, look for values already saved dirty and clean them with history, without merging two records that become equal.
+- **Every repo, in any language, without being asked.** A new app gets the cleaner with its first form, import or API. In an existing app, when you touch anything that takes input, check whether a cleaner exists: if not, add it and use it for what you are touching, then tell the user which other ways in are still uncovered.
+- Prove it with a test: a code wrapped in U+202D … U+202C, through the form and through the import, is saved clean and is found by a normal search.
+
+**Why:** pasted waybills were saved with hidden marks. They looked right on screen, but invoice matching reported existing shipments as "not found".
+
 # Agent skill routing
 
 Use the skills installed from `agent-skills` when the task reaches their trigger. Say which skill you are applying and why. The skill is a procedure to follow, not just a label to mention. Read its `SKILL.md` before acting. An explicit user request for a skill takes priority; do not force every task through the entire chain.
