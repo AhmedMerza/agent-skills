@@ -45,7 +45,7 @@ export SD
 # caller PATH stays first (tests put a fake glab there); cron's minimal PATH gets the rest appended
 export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 exec python3 -I - "$@" <<'PY'
-import os, sys, json, time, subprocess, re, shutil, hashlib, tempfile, glob, unicodedata
+import os, sys, json, time, subprocess, re, shutil, hashlib, tempfile, glob, unicodedata, signal
 sd = os.environ['SD']
 HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60)); HRES = float(os.environ.get('HOST_GUARD_HEAVY_RESUME', 70))
 KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '').split(',') if x.strip()}
@@ -61,12 +61,27 @@ load = float(os.environ.get('HOST_GUARD_LOAD') or open('/proc/loadavg').read().s
 try: disk = float(os.environ.get('HOST_GUARD_DISK_FREE_GB') or shutil.disk_usage(DISK_MOUNT).free / 2**30)
 except OSError: disk = None
 if os.path.exists(logp) and os.path.getsize(logp) > 5_000_000: os.replace(logp, logp + '.1')
+def save_state(state):
+    fd, tmp = tempfile.mkstemp(dir=sd, prefix='.state-')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, stp)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
 try: st = json.load(open(stp))
-except Exception: st = {}
+except (OSError, ValueError): st = {}
 st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('hlo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False); st.setdefault('disk_low', False)
 st.setdefault('limits', {})   # {runner id (str): original limit}, in lowering order
 out = []
 def log(s): out.append(s)
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
 
 def sh(cmd, t=30):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=t)
@@ -82,20 +97,6 @@ def procs():
         except OSError: cwd = '?'
         rows.append(dict(pid=p[0], user=p[1], cpu=float(p[2]), age=int(p[3]), args=p[4][:110], cwd=cwd))
     return rows
-P = procs()
-log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW:g}) disk_free={"?" if disk is None else f"{disk:.1f}"}GB (min {DISK_MIN:g})')
-for p in P[:15]:
-    log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
-
-st['hi'] = st['hi'] + 1 if load > HIGH else 0
-st['lo'] = st['lo'] + 1 if load < LOW else 0
-st['hlo'] = st['hlo'] + 1 if load < HRES else 0
-
-# disk: trips on the first run below MIN; clears only above MIN+10 (hysteresis); in between keeps its state
-disk_new = False
-if disk is not None:
-    if disk < DISK_MIN: disk_new = not st['disk_low']; st['disk_low'] = True
-    elif disk > DISK_MIN + 10: st['disk_low'] = False
 DEV = re.compile(r'(vite|next (dev|start)|nuxt|webpack|artisan serve|npm run dev|pnpm (run )?dev|yarn dev|node .*(dev-server|serve))', re.I)
 def old_dev():
     return [p for p in P if p['age'] > 86400 and DEV.search(p['args']) and 'host-guard' not in p['args']]
@@ -112,15 +113,15 @@ def alert(msg):
     log('  ALERT: ' + msg)
 
 # --- config.toml limit lines. Each [[runners]] block: its own `id = N` / `limit = N` lines before the first sub-table.
-LIM = re.compile(rb'^(\s*limit\s*=\s*)(\d+)(.*)$', re.S); RID = re.compile(rb'^\s*id\s*=\s*(\d+)\s*$')
+LIM = re.compile(rb'^(\s*limit\s*=\s*)(\d+)([ \t]*(?:#[^\r\n]*)?\r?\n?)$'); RID = re.compile(rb'^\s*id\s*=\s*(\d+)\s*$')
 def cfg_read():
     try: b = open(CFG, 'rb').read()
     except OSError as e: log(f'  cannot read {CFG}: {e}'); return None
-    sha = hashlib.sha256(b).hexdigest()
-    if st.get('cfg_sha') and sha != st['cfg_sha']:
+    digest = sha(b)
+    if st.get('cfg_sha') and digest != st['cfg_sha']:
         log(f'  {CFG} changed by someone else since our last write; not touching it')
-        if st.get('cfg_alerted') != sha:   # alert once per foreign version, log every run
-            st['cfg_alerted'] = sha
+        if st.get('cfg_alerted') != digest:   # alert once per foreign version, log every run
+            st['cfg_alerted'] = digest
             alert(f'config.toml changed by someone else; not touching it ({CFG}). Lowered limits still saved: {st["limits"]}. '
                   f'Check the file (backups in {sd}), then delete "cfg_sha" from {stp} to let the guard continue')
         return None
@@ -140,7 +141,44 @@ def cfg_limits(lines):
         m = LIM.match(l)
         if m and int(m.group(2)) > 0: lim = (i, int(m.group(2)))
     flush(); return res
-def cfg_write(lines, changes, read_sha):
+# Recover a write interrupted between config replacement and state commit.
+journal = st.pop('pending_write', None)
+if journal:
+    try:
+        b = open(CFG, 'rb').read()
+        digest = sha(b)
+        lm = cfg_limits(b.splitlines(keepends=True))
+        def matches(limits):
+            return sum(lm.get(int(i), (None, None))[1] == n for i, n in limits.items())
+
+        if digest == journal['after_sha'] or (
+            digest != journal['before_sha'] and
+            matches(journal['after_limits']) > matches(journal['before_limits'])
+        ):
+            st = journal['state']
+            if digest == journal['after_sha'] and not st['limits'] and not st.get('mainfix_boost'):
+                st.pop('cfg_sha', None)
+            save_state(st)
+            log('  recovered state for interrupted runner config write')
+    except OSError:
+        # Keep the journal until the config can be read again.
+        raise SystemExit(f'host-guard: cannot reconcile interrupted write to {CFG}')
+
+P = procs()
+log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW:g}) disk_free={"?" if disk is None else f"{disk:.1f}"}GB (min {DISK_MIN:g})')
+for p in P[:15]:
+    log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
+
+st['hi'] = st['hi'] + 1 if load > HIGH else 0
+st['lo'] = st['lo'] + 1 if load < LOW else 0
+st['hlo'] = st['hlo'] + 1 if load < HRES else 0
+
+# disk: trips on the first run below MIN; clears only above MIN+10 (hysteresis); in between keeps its state
+disk_new = False
+if disk is not None:
+    if disk < DISK_MIN: disk_new = not st['disk_low']; st['disk_low'] = True
+    elif disk > DISK_MIN + 10: st['disk_low'] = False
+def cfg_write(lines, changes, read_sha, next_state):
     # changes {id: new}; returns True when written. Same-dir temp file, fsync, mode copied, atomic replace.
     if not st['limits']:   # first write of an episode (nothing lowered yet): back up the untouched file
         bak = os.path.join(sd, 'config.toml.bak-' + time.strftime('%Y%m%d-%H%M%S'))
@@ -160,26 +198,64 @@ def cfg_write(lines, changes, read_sha):
         with os.fdopen(fd, 'wb') as f: f.write(b); f.flush(); os.fsync(f.fileno())
         shutil.copymode(CFG, tmp)
         # gitlab-runner may have rewritten the file since we read it (e.g. token rotation): never clobber that
-        if hashlib.sha256(open(CFG, 'rb').read()).hexdigest() != read_sha:
+        if sha(open(CFG, 'rb').read()) != read_sha:
             log(f'  {CFG} changed while we were writing; not replaced'); os.remove(tmp); return False
+        after_sha = sha(b)
+        next_state['cfg_sha'] = after_sha
+        next_state.pop('cfg_alerted', None)
+        journal = dict(before_sha=read_sha, after_sha=after_sha, after_limits=changes,
+                       before_limits={i: lm[i][1] for i in changes}, state=next_state)
+        save_state(dict(st, pending_write=journal))
+        if sha(open(CFG, 'rb').read()) != read_sha:
+            log(f'  {CFG} changed while we were journaling; not replaced'); os.remove(tmp); return False
         os.replace(tmp, CFG)
     except OSError as e:
         log(f'  write {CFG} failed: {e}')
         try: os.remove(tmp)
         except OSError: pass
         return False
-    st['cfg_sha'] = hashlib.sha256(b).hexdigest(); st.pop('cfg_alerted', None)
     for i, n in changes.items(): log(f'  runner {i} limit {lm[i][1]} -> {n}')
     return True
 # Signed adjustments relative to normal guard limits. A positive entry is a boost;
 # a negative entry is donor debt. The sum is always zero.
-DONORS = list(dict.fromkeys([12, *(i for i in (15, 11) if i in TARGET), 1, *TARGET]))
+DONORS = list(dict.fromkeys([12, 15, 11, 1, *TARGET, *TARGET_HIGH]))
 PROTECTED = KEEP | {6, 7, 8}
-previous = {int(i): n for i, n in st.get('mainfix_boost', {}).items()}
-previous_mrs = set(st.get('mainfix_mrs', []))
+LOOKUP_TIMEOUT = 20
+FAILURE_LIMIT = 3
 
 def guard_limits(lm):
     return {i: (j, n - previous.get(i, 0)) for i, (j, n) in lm.items()}
+
+def transfer_state(state, lm, adjustments, refs, failures):
+    if adjustments:
+        state['mainfix_boost'] = {str(i): n for i, n in adjustments.items()}
+        state['mainfix_expected'] = {str(i): lm[i] for i in adjustments}
+        state['mainfix_mrs'] = sorted(refs)
+    else:
+        for k in ('mainfix_boost', 'mainfix_expected', 'mainfix_mrs'):
+            state.pop(k, None)
+    if adjustments and failures:
+        state['mainfix_failures'] = failures
+    else:
+        state.pop('mainfix_failures', None)
+
+def release_lanes(lanes):
+    # Retire the slots used by local cuts/restores. Return the last donor's
+    # slots first to preserve the original priority among any remaining loans.
+    held = previous.copy()
+    for i in lanes:
+        delta = held.pop(i, 0)
+        peers = reversed(DONORS) if delta > 0 else sorted(held, reverse=True)
+        for j in peers:
+            other = held.get(j, 0)
+            if delta * other >= 0:
+                continue
+            take = min(abs(delta), abs(other)) * (1 if delta > 0 else -1)
+            held[j] += take
+            delta -= take
+            if not held[j]:
+                del held[j]
+    return held
 
 def clean_code(value):
     # GitLab tag/label codes can contain invisible pasted formatting.
@@ -196,9 +272,16 @@ def positive_id(value):
         raise ValueError('invalid GitLab ID')
     return value
 
+class LookupDeadline(Exception):
+    pass
+
+def lookup_deadline(signum, frame):
+    raise LookupDeadline()
+
 def mainfix_lookup(runner_ids):
     env = os.environ.copy()
-    deadline = time.monotonic() + 45
+    signal.signal(signal.SIGALRM, lookup_deadline)
+    signal.setitimer(signal.ITIMER_REAL, LOOKUP_TIMEOUT)
     context = 'authentication'
     ref = None
     try:
@@ -212,11 +295,8 @@ def mainfix_lookup(runner_ids):
         def get(endpoint):
             nonlocal context
             context = endpoint
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError('time budget exceeded')
             r = subprocess.run([GLAB, 'api', endpoint], capture_output=True, text=True,
-                               timeout=min(5, remaining), env=env)
+                               timeout=5, env=env)
             if r.returncode:
                 raise ValueError('GitLab read failed')
             return json.loads(r.stdout)
@@ -235,14 +315,20 @@ def mainfix_lookup(runner_ids):
 
         routes = {}
         for i in sorted(runner_ids):
-            runner = get(f'runners/{i}')
-            projects = {positive_id(p['id']) for p in runner['projects']}
-            untagged = runner['run_untagged']
-            if not projects or not isinstance(untagged, bool):
-                raise ValueError('incomplete runner routing')
-            routes[i] = projects, tags(runner['tag_list']), untagged
+            try:
+                runner = get(f'runners/{i}')
+                projects = {positive_id(p['id']) for p in runner['projects']}
+                untagged = runner['run_untagged']
+                if not projects or not isinstance(untagged, bool):
+                    raise ValueError('incomplete runner routing')
+                routes[i] = projects, tags(runner['tag_list']), untagged
+            except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+                log(f'  main-fix lookup skipped runner #{i}: routing unavailable or empty')
+        if not routes:
+            raise ValueError('no runner routing')
 
-        pending, serving, refs = {}, set(), set()
+        # A lane with unknown routing cannot safely lend slots.
+        pending, serving, refs = {}, runner_ids - routes.keys(), set()
         for project in sorted({p for projects, _, _ in routes.values() for p in projects}):
             ref = None
             for mr in pages(f'projects/{project}/merge_requests?state=opened&labels=main-fix'):
@@ -279,22 +365,23 @@ def mainfix_lookup(runner_ids):
                             pipelines.append(bridge['downstream_pipeline'])
                 ref = None
         return pending, serving, refs
-    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
+    except (LookupDeadline, OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
         # stderr and response bodies may contain secrets. Only log the safe request path.
         affected = previous_mrs | ({ref} if ref else set())
         scope = f' ({", ".join(sorted(affected))})' if affected else ''
-        log(f'  main-fix lookup failed at {context}{scope}; keeping existing transfers (check GitLab credentials and routing)')
+        reason = ' (overall timeout)' if isinstance(e, LookupDeadline) else ''
+        log(f'  main-fix lookup failed at {context}{scope}{reason}')
         return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 def mainfix_plan(base, orig, snapshot):
-    if snapshot is None:
-        return previous, previous_mrs
     pending, serving, refs = snapshot
     adjustments = {}
     donors = [i for i in DONORS if i in base and i not in PROTECTED and i not in serving]
     for k, n in sorted(orig.items(), key=lambda row: int(row[0])):
         i = int(k)
-        if i not in base or i in PROTECTED:
+        if i not in base or i in KEEP:
             continue
         wanted = min(len(pending.get(i, ())), 2, n - base[i])
         if load > 85:
@@ -313,50 +400,88 @@ def mainfix_plan(base, orig, snapshot):
                 break
     return adjustments, refs
 
-updated = False
-def update_limits(b, changes, orig, snapshot):
-    # Commit the new guard-owned limits and their overlay together through the
-    # existing hash-guarded config write, then persist the matching state.
-    global updated
-    updated = True
+previous = {int(i): n for i, n in st.get('mainfix_boost', {}).items()}
+previous_mrs = set(st.get('mainfix_mrs', []))
+failures = st.get('mainfix_failures', 0)
+
+def update_limits(b, changes, orig, adjustments, refs, failures):
+    global previous, previous_mrs
     lines = b.splitlines(keepends=True)
     lm = cfg_limits(lines)
     base = {i: n for i, (_, n) in guard_limits(lm).items()}
-    base.update(changes)
-    adjustments, refs = mainfix_plan(base, orig, snapshot)
-    final = {i: n + adjustments.get(i, 0) for i, n in base.items()}
+    final = {i: changes.get(i, n) + adjustments.get(i, 0) for i, n in base.items()}
     writes = {i: n for i, n in final.items() if n != lm[i][1]}
-    if writes and not cfg_write(lines, writes, hashlib.sha256(b).hexdigest()):
+    for i, n in writes.items():
+        ceiling = orig.get(str(i), st['limits'].get(str(i), base[i]))
+        if type(n) is not int or not 1 <= n <= ceiling:
+            log(f'  runner #{i}: invalid resulting limit {n!r} (allowed 1..{ceiling}); not writing')
+            return False
+
+    next_state = dict(st, limits=orig)
+    transfer_state(next_state, final, adjustments, refs, failures)
+    if writes and not cfg_write(lines, writes, sha(b), next_state):
         return False
+    if not orig and not adjustments:
+        next_state.pop('cfg_sha', None)
     scope = ', '.join(sorted(refs | previous_mrs))
     for i in sorted(previous.keys() | adjustments.keys()):
         old, new = previous.get(i, 0), adjustments.get(i, 0)
         if old != new or i in writes:
             log(f'  main-fix {scope}: runner #{i} adjustment {old:+d} -> {new:+d}; limit {lm[i][1]} -> {final[i]}')
-    st['limits'] = orig
-    if adjustments:
-        st['mainfix_boost'] = adjustments
-        st['mainfix_mrs'] = sorted(refs)
-    else:
-        st.pop('mainfix_boost', None)
-        st.pop('mainfix_mrs', None)
-    if not orig and not adjustments:
-        st.pop('cfg_sha', None)
+    st.clear()
+    st.update(next_state)
+    previous, previous_mrs = adjustments, (refs if adjustments else set())
+    if writes:
+        save_state(st)
     return True
 
-def set_limits(m, snapshot):
+def reconcile_transfer():
+    if not previous:
+        return
+    b = cfg_read()
+    if b is None:
+        return
+    lm = cfg_limits(b.splitlines(keepends=True))
+    expected = st.get('mainfix_expected')
+    if expected is None and st.get('cfg_sha') == sha(b):
+        # A pre-journal transfer can be upgraded if the old config hash still matches.
+        expected = {str(i): lm[i][1] for i in previous if i in lm}
+    matching = {
+        i: delta for i, delta in previous.items()
+        if i in lm and (expected or {}).get(str(i)) == lm[i][1]
+        and type(delta) is int and 1 <= lm[i][1] - delta <= st['limits'].get(str(i), lm[i][1] + abs(delta))
+    }
+    if matching == previous:
+        return
+    log('  main-fix limits changed outside the guard; returning slots only on matching lanes')
+    old = previous.copy()
+    previous.clear()
+    previous.update(matching)
+    if not update_limits(b, {}, st['limits'], {}, set(), 0):
+        # Retry reconciliation on the next run before using any stale adjustment.
+        previous.clear()
+        previous.update(old)
+        return False
+
+def set_limits(m):
     b = cfg_read()
     if b is None: return []
-    lm = guard_limits(cfg_limits(b.splitlines(keepends=True)))
+    actual = cfg_limits(b.splitlines(keepends=True))
+    lm = guard_limits(actual)
     ch = {}
     for i, t in m.items():
-        if i in KEEP or (snapshot is None and i in previous): continue
+        if i in KEEP: continue
         if i not in lm: log(f'  runner {i}: no [[runners]] block with id = {i} and a limit line; skipped'); continue
         if max(1, t) < lm[i][1]: ch[i] = max(1, t)
+    release = dict.fromkeys(ch)
+    if load > 85:
+        release.update(dict.fromkeys(i for i, t in m.items() if previous.get(i, 0) > 0 and actual[i][1] > max(1, t) and i not in KEEP))
+    if not ch and not release:
+        return []
     orig = dict(st['limits'])
     for i in ch: orig.setdefault(str(i), lm[i][1])
-    if not update_limits(b, ch, orig, snapshot): return []
-    return [(i, lm[i][1], n) for i, n in ch.items()]
+    if not update_limits(b, ch, orig, release_lanes(release), previous_mrs, failures): return []
+    return [(i, actual[i][1], ch.get(i, lm[i][1])) for i in release]
 
 def restore_priority(lm):
     order = list(reversed(st['limits']))
@@ -372,6 +497,11 @@ def restore_priority(lm):
         r = sh([GLAB, 'api', endpoint], t=min(2, remaining))
         if r.returncode: raise ValueError(f'{endpoint} (glab exit {r.returncode})')
         return json.loads(r.stdout)
+
+    def tags(value):
+        if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
+            raise ValueError('invalid tag list')
+        return set(value)
 
     try:
         runners = {}
@@ -406,14 +536,12 @@ def restore_priority(lm):
     winner = max(counts, key=counts.__getitem__)
     return winner if counts[winner] else fallback
 
-def restore_one(snapshot):
+def restore_one():
     # restore one runner to its saved limit; returns a description or None
     b = cfg_read()
     if b is None: return None
     lm = guard_limits(cfg_limits(b.splitlines(keepends=True)))
     k = restore_priority(lm); i, old = int(k), st['limits'][k]
-    if snapshot is None and i in previous:
-        return None
     orig = dict(st['limits'])
     del orig[k]
     if i not in lm or lm[i][1] >= old:
@@ -421,7 +549,7 @@ def restore_one(snapshot):
         changes = {}
     else:
         changes = {i: old}
-    if not update_limits(b, changes, orig, snapshot): return None
+    if not update_limits(b, changes, orig, release_lanes([i]), previous_mrs, failures): return None
     return f'{i}->{old}'
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
@@ -441,21 +569,13 @@ if st['hi'] >= 2 or st['disk_low']:
             alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); runner limits untouched unless load stays high. Nothing killed')
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
-# A transfer requires a cut. Check every run during a cut and on the run that
-# can introduce one. GitLab has no assigned runner for a pending job.
-snapshot = ({}, set(), set())
-if st['limits'] or previous or ((st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']):
-    b = cfg_read()
-    if b is not None:
-        managed = set(TARGET) | set(TARGET_HIGH) | set(DONORS) | {int(k) for k in st['limits']}
-        managed &= cfg_limits(b.splitlines(keepends=True)).keys()
-        snapshot = mainfix_lookup(managed - PROTECTED)
+can_update = reconcile_transfer() is not False
 
-if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
+if can_update and (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
     # stage 2: lower heavy lane limits (no runner is paused; every lane keeps >= 1 slot). 4th high run: more lanes.
     m = dict(TARGET)
     if st['hi'] >= 4: m.update(TARGET_HIGH)
-    done = set_limits(m, snapshot)
+    done = set_limits(m)
     if done:
         od = old_dev()
         extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
@@ -473,8 +593,8 @@ elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or s
         else:
             st['paused'].pop(); done.append(f'resumed {i}')
             log(f'  resumed runner {i} ({len(st["paused"])} still paused)')
-    elif st['limits']:
-        r = restore_one(snapshot)
+    elif st['limits'] and can_update:
+        r = restore_one()
         if r: done.append(r); log(f'  restored runner limit {r} ({len(st["limits"])} still lowered)')
     was = False
     if not st['paused'] and not st['limits']:
@@ -483,14 +603,30 @@ elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or s
         except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
         was = st['heavy_paused']; st['heavy_paused'] = False
     if done or was: alert(f'load {load} < {LOW:g} twice: restored {done}; ' + (f'still lowered {st["limits"]}, paused {st["paused"]}' if st['paused'] or st['limits'] else 'all runner limits and heavy slots restored'))
-if not updated and snapshot is not None and (previous or snapshot[0]):
+# Persist local transitions before starting a separately bounded lookup.
+if can_update and (previous or (st['limits'] and load <= 85)):
     b = cfg_read()
     if b is not None:
-        update_limits(b, {}, st['limits'], snapshot)
+        managed = set(TARGET) | set(TARGET_HIGH) | set(DONORS) | {int(k) for k in st['limits']}
+        lm = cfg_limits(b.splitlines(keepends=True))
+        save_state(st)
+        snapshot = mainfix_lookup((managed & lm.keys()) - KEEP)
+        if snapshot is None:
+            if previous:
+                failures += 1
+                if failures >= FAILURE_LIMIT:
+                    log(f'  main-fix lookup failed {failures} runs; returning borrowed slots')
+                    update_limits(b, {}, st['limits'], {}, set(), 0)
+                else:
+                    st['mainfix_failures'] = failures
+        elif previous or snapshot[0]:
+            base = {i: n for i, (_, n) in guard_limits(lm).items()}
+            adjustments, refs = mainfix_plan(base, st['limits'], snapshot)
+            update_limits(b, {}, st['limits'], adjustments, refs, 0)
 if load > HIGH or st['disk_low']:
     od = old_dev()
     log(f'  dev servers >24h (report only): ' + (', '.join(f'pid={p["pid"]}/{p["age"]//86400}d/{p["cpu"]:.0f}%/{p["cwd"]}' for p in od[:10]) or 'none'))
 log(f'  lowered-by-guard={st["limits"]} paused-by-guard={st["paused"]}')
 open(logp, 'a').write('\n'.join(out) + '\n')
-json.dump(st, open(stp, 'w'))
+save_state(st)
 PY

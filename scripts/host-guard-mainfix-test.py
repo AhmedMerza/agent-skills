@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
+BASELINE = 'e2c2664669a0c510f88ae2832ee92c7238550845'  # origin/main at the reviewed head
 GUARD = Path(os.environ.get('HOST_GUARD_SCRIPT') or Path(__file__).resolve().with_name('host-guard.sh'))
 CUT_LIMITS = {1: 3, 4: 3, 6: 10, 7: 4, 8: 4, 11: 1, 12: 2, 15: 4, 19: 1}
 
-FAKE_GLAB = """#!/usr/bin/env python3
+FAKE_GLAB = r"""#!/usr/bin/env python3
 import json
 import os
 import sys
@@ -23,6 +25,12 @@ query = parse_qs(url.query)
 data = json.loads(Path(os.environ['FIXTURE']).read_text())
 if data.get('token') and os.environ.get('GITLAB_TOKEN') != data['token']:
     sys.exit(1)
+with open(os.environ['REQUESTS'], 'a') as requests:
+    requests.write(sys.argv[2] + '\n')
+if path.endswith('/merge_requests') and 'expected_at_discovery' in data:
+    config = Path(os.environ['HOST_GUARD_CONFIG']).read_text()
+    for lane, limit in data['expected_at_discovery'].items():
+        assert f'id = {lane}\n  limit = {limit}\n' in config
 if path == data.get('fail'):
     print('private response', file=sys.stderr)
     sys.exit(1)
@@ -38,6 +46,8 @@ elif path == 'projects/151/pipelines/27748/bridges':
     result = [dict(downstream_pipeline=dict(id=27754, project_id=151))]
 elif path == 'projects/151/pipelines/27754/jobs':
     result = data['jobs']
+elif path.endswith('/jobs') and 'scope[]' in query:
+    result = data.get('legacy_jobs', {}).get(path, [])
 elif path.endswith(('/jobs', '/bridges')):
     result = []
 else:
@@ -67,7 +77,8 @@ class MainFixTest(unittest.TestCase):
                         HOST_GUARD_ALERT_FILE=str(self.root / 'alerts'),
                         HOST_GUARD_LIMITS='4:3,15:2,11:1,19:1', HOST_GUARD_LIMITS_HIGH='',
                         HOST_GUARD_HIGH='85', HOST_GUARD_LOW='70', HOST_GUARD_KEEP='',
-                        HEAVY_DIR=str(self.root / 'heavy'), FIXTURE=str(self.fixture))
+                        HEAVY_DIR=str(self.root / 'heavy'), FIXTURE=str(self.fixture),
+                        REQUESTS=str(self.root / 'requests'))
         for name in ('GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN', 'HOST_GUARD_TOKEN_FILE'):
             self.env.pop(name, None)
         self.data = dict(
@@ -90,9 +101,10 @@ class MainFixTest(unittest.TestCase):
             for i, n in limits.items()
         )
 
-    def run_guard(self, load=78, script=GUARD):
+    def run_guard(self, load=78, script=GUARD, returncode=0, timeout=30):
         self.fixture.write_text(json.dumps(self.data))
-        subprocess.run([str(script)], env=dict(self.env, HOST_GUARD_LOAD=str(load)), check=True)
+        result = subprocess.run([str(script)], env=dict(self.env, HOST_GUARD_LOAD=str(load)), timeout=timeout)
+        self.assertEqual(result.returncode, returncode)
         return json.loads((self.state / 'state.json').read_text())
 
     def pending(self, count):
@@ -181,6 +193,148 @@ class MainFixTest(unittest.TestCase):
         self.assertEqual(state['limits'], {})
         self.assertNotIn('cfg_sha', state)
         self.assertNotIn('mainfix_boost', state)
+
+    def test_hash_recovery_preserves_operator_edit_and_releases_donors(self):
+        self.pending(2)
+        state = self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        self.config.write_text(self.config_for(self.base | {4: 1, 12: 1, 15: 3}))
+        self.data['mrs'].clear()
+        self.run_guard()  # The mismatch is reported and the config stays untouched.
+        self.assert_limits(**{'4': 1, '12': 1, '15': 3})
+        path = self.state / 'state.json'
+        state = json.loads(path.read_text())
+        del state['cfg_sha']
+        path.write_text(json.dumps(state))
+        state = self.run_guard()
+        self.assert_limits(**{'4': 1})
+        self.assertNotIn('mainfix_boost', state)
+
+    def test_interrupted_write_recovers_expected_limits(self):
+        crashing = self.root / 'interrupted.sh'
+        source = GUARD.read_text()
+        line = '        os.replace(tmp, CFG)\n'
+        self.assertIn(line, source)
+        crashing.write_text(source.replace(line, line + '        os._exit(97)\n'))
+        crashing.chmod(0o700)
+        self.pending(2)
+        self.run_guard(script=crashing, returncode=97)
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        state = self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        self.assertEqual(state['mainfix_expected'], {'4': 5, '12': 1, '15': 3})
+        self.pending(0)
+        self.run_guard()
+        self.assert_limits()
+
+    def test_outage_expires_after_three_runs(self):
+        self.pending(2)
+        self.run_guard()
+        self.data['fail'] = 'projects/151/merge_requests'
+        for _ in range(2):
+            self.run_guard()
+            self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        state = self.run_guard()
+        self.assert_limits()
+        self.assertNotIn('mainfix_boost', state)
+
+    def test_hot_cut_wins_during_outage(self):
+        self.pending(2)
+        self.run_guard()
+        self.data['fail'] = 'projects/151/merge_requests'
+        self.run_guard(100)
+        self.run_guard(100)
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        self.run_guard(100)
+        self.assert_limits(**{'19': 1, '15': 2})
+
+    def test_low_restore_wins_during_outage(self):
+        self.pending(2)
+        self.run_guard()
+        self.data['fail'] = 'projects/151/merge_requests'
+        self.run_guard(60)
+        self.run_guard(60)
+        self.assert_limits(**{'4': 8})
+
+    def test_donor_order_ignores_cut_list_membership(self):
+        self.env['HOST_GUARD_LIMITS'] = '4:3,19:1'
+        self.seed(**{'11': 3, '12': 1, '15': 2, '19': 3})
+        self.data['routes']['11'] = [[134], [], True]
+        self.pending(2)
+        self.run_guard()
+        self.assert_limits(**{'4': 5, '15': 1, '11': 2})
+
+    def test_no_label_restore_matches_origin_main(self):
+        baseline = self.root / 'baseline.sh'
+        baseline.write_bytes(subprocess.check_output(
+            ['git', '-C', str(Path(__file__).resolve().parent), 'show', f'{BASELINE}:scripts/host-guard.sh']))
+        baseline.chmod(0o700)
+        self.data['mrs'].clear()
+        self.data['legacy_jobs'] = {'projects/151/jobs': [{'tag_list': ['\u202dbrowser\u202c']}]}
+        self.data['routes']['19'] = [[151], ['deploy'], False]
+
+        def decisions(script):
+            self.seed(orig={'4': 8, '15': 5, '19': 3})
+            self.run_guard(60, script=script)
+            self.run_guard(60, script=script)
+            return self.config.read_bytes(), (self.state / 'state.json').read_bytes()
+
+        expected = decisions(baseline)
+        self.assertEqual(json.loads(expected[1])['limits'], {'4': 8, '15': 5})
+        self.assertEqual(decisions(GUARD), expected)
+
+    def test_discovery_skips_unavailable_runners(self):
+        self.data['fail'] = 'runners/1'
+        self.data['routes']['11'] = [[], [], True]
+        self.pending(2)
+        self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        log = (self.state / 'guard.log').read_text()
+        for i in (1, 11):
+            self.assertIn(f'skipped runner #{i}', log)
+
+    def test_healthy_discovery_follows_disk_cut(self):
+        self.seed(orig={}, **{'4': 8})
+        self.env['HOST_GUARD_LIMITS'] = '4:3'
+        self.env['HOST_GUARD_DISK_FREE_GB'] = '20'
+        self.data['expected_at_discovery'] = {'4': 3}
+        self.pending(2)
+        self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+
+    def test_hot_without_transfer_skips_discovery(self):
+        self.pending(2)
+        self.run_guard(86)
+        self.assertFalse((self.root / 'requests').exists(), 'hot run queried GitLab without a transfer')
+
+    def test_overall_timeout_covers_token_read(self):
+        token = self.root / 'stalled-token'
+        os.mkfifo(token)
+        self.env['HOST_GUARD_TOKEN_FILE'] = str(token)
+        started = time.monotonic()
+        try:
+            self.run_guard(timeout=27)
+        except subprocess.TimeoutExpired:
+            self.fail('lookup outlived its 20-second overall deadline')
+        self.assertLess(time.monotonic() - started, 27)
+        self.assertIn('overall timeout', (self.state / 'guard.log').read_text())
+
+    def test_protected_lanes_are_never_last_resort_donors(self):
+        self.env['HOST_GUARD_LIMITS'] = '4:3,6:1,7:1,8:1,19:1'
+        for i in (6, 7, 8):
+            self.data['routes'][str(i)] = [[134], [], True]
+        self.pending(2)
+        for protected in (6, 7, 8):
+            with self.subTest(protected=protected):
+                limits = dict.fromkeys(CUT_LIMITS, 1) | {4: 3, protected: 4}
+                self.seed(**{str(i): n for i, n in limits.items()})
+                state = self.run_guard()
+                self.assert_limits()
+                self.assertNotIn('mainfix_boost', state)
+                # Positive control: the same fixture grants one slot with an eligible donor.
+                self.seed(**{str(i): n for i, n in (limits | {15: 2}).items()})
+                self.run_guard()
+                self.assert_limits(**{'4': 4, '15': 1})
 
     def test_job_on_second_page_is_counted(self):
         self.pending(1)

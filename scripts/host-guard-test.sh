@@ -120,7 +120,7 @@ reset; guard 150; guard 150; guard 150; guard 150; guard 10
 : > "$FAKE_LOG"
 FAKE_QUEUE=backlog guard 10
 is_cfg 13=2 3=1 5=1 || fail "(queue) expected only runner 4 restored: $(showdiff)"
-[ "$(grep -c 'api projects/' "$FAKE_LOG")" = 2 ] || fail "(queue) shared project jobs fetched more than once"
+[ "$(grep -c '^api projects/[0-9]*/jobs?' "$FAKE_LOG")" = 2 ] || fail "(queue) shared project jobs fetched more than once"
 # The same queue falls back to #5 if a lookup fails, even with usable data from project 151.
 reset; guard 150; guard 150; guard 150; guard 150; guard 10
 FAKE_QUEUE=fail guard 10
