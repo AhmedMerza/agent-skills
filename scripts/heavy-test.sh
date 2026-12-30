@@ -10,6 +10,9 @@ cleanup() {
   for pid in "${run_groups[@]}"; do
     kill -KILL -- "-$pid" 2>/dev/null || true
   done
+  for pid in "${run_groups[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
@@ -33,7 +36,7 @@ await_output() {
     grep -Eq "$pattern" "$file" 2>/dev/null && return
     sleep 0.1
   done
-  cat "$file" >&2
+  if [ -e "$file" ]; then tail -20 "$file" >&2; fi
   fail "missing '$pattern' in $file"
 }
 
@@ -70,18 +73,22 @@ assert_lane() {
 }
 
 shell_test_lanes() (
-  mkdir -p "$dir/test/softpos_native" "$dir/scripts"
-  touch "$dir/test/softpos_native/run.sh" "$dir/scripts/run.sh"
+  mkdir -p "$dir/test/softpos_native" "$dir/test/integration/build" "$dir/scripts"
+  touch "$dir/test/softpos_native/run.sh" "$dir/test/integration/build/run.sh" "$dir/scripts/run.sh"
   cd "$dir" || exit 1
   assert_lane test bash test/softpos_native/run.sh
   assert_lane test /usr/bin/bash ./test/softpos_native/run.sh
+  assert_lane batch bash test/integration/build/run.sh
+  assert_lane test sh test/softpos_native/run.sh
+  assert_lane test sh ./test/softpos_native/run.sh
+  assert_lane batch sh test/integration/build/run.sh
   assert_lane batch bash scripts/run.sh
   assert_lane batch bash -c 'bash test/softpos_native/run.sh'
   echo "shell-test-lanes: PASS"
 )
 
 queue_fixture() {
-  export HEAVY_DIR="$dir/$1-slots" HEAVY_POLL=0.1 HEAVY_PROGRESS=1
+  export HEAVY_DIR="$dir/$1-slots" HEAVY_POLL=0.1 HEAVY_PROGRESS=1 HEAVY_BATCH_SLOTS=1
   mkdir "$HEAVY_DIR"
   exec 7>"$HEAVY_DIR/batch1"
   flock 7
@@ -96,24 +103,14 @@ enqueue() {
 }
 
 fifo_order() {
-  local i second first expected actual
+  local i expected actual
   queue_fixture fifo
-  enqueue 1; first=$waiter
-  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
-  # Stop the second arrival after its report, when it is outside the
-  # queue mutex. Its ticket must survive across the first handoff.
-  HEAVY_POLL=2 enqueue 2; second=$waiter
-  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
-  kill -STOP -- "-$second" || fail "could not stop the second waiter"
-  for ((i = 3; i <= 19; i++)); do
+  for ((i = 1; i <= 20; i++)); do
     enqueue "$i"
     await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/waiter-$i"
   done
   flock -u 7
-  wait "$first" || fail "first waiter failed"
-  enqueue 20
-  await_output 'queued [0-9]+ of [0-9]+ waiting|batch slot 1/1 acquired' "$dir/waiter-20"
-  kill -CONT -- "-$second" || fail "second waiter disappeared before its turn"
+  await_output '^20$' "$dir/order"
   for i in "${run_groups[@]}"; do
     wait "$i" || fail "waiter $i failed"
   done
@@ -156,6 +153,168 @@ fifo_killed_waiter() {
   exec 7>&-
   [ "$(cat "$dir/order")" = $'2\n3' ] || fail "surviving waiters ran out of order"
   echo "fifo-killed-waiter and monotonic position: PASS"
+}
+
+# Wrap flock only for these fixtures. Record successful slot locks before
+# heavy can start the payload, and stop the designated waiter while the
+# queue lock is held.
+instrument_flock() {
+  local real_flock
+  real_flock=$(command -v flock)
+  mkdir -p "$dir/instrumented-bin"
+  cat > "$dir/instrumented-bin/flock" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == -x && -n ${PROBE_MUTEX:-} ]]; then
+  touch "$PROBE_MUTEX"
+fi
+"$REAL_FLOCK" "$@" || exit "$?"
+if [[ $1 == -x && -n ${STOP_WAITER:-} && ! -e "$STOP_WAITER.stopped" ]]; then
+  read -r target < "$STOP_WAITER"
+  touch "$STOP_WAITER.stopped"
+  kill -STOP -- "-$target"
+elif [[ $1 == -n && $2 =~ ^[0-9]+$ && -n ${RECORD_ADMISSION:-} ]]; then
+  if [[ $(readlink "/proc/$$/fd/$2") == "$HEAVY_DIR"/batch[123] ]]; then
+    printf '%s\n' "$WAITER_NUMBER" >> "$RECORD_ADMISSION"
+  fi
+fi
+SH
+  chmod +x "$dir/instrumented-bin/flock"
+  export REAL_FLOCK="$real_flock"
+  export PATH="$dir/instrumented-bin:$PATH"
+}
+
+fifo_stopped_registration() {
+  local stopped later
+  queue_fixture stopped-registration
+  instrument_flock
+  STOP_WAITER="$dir/to-stop" setsid bash -c 'echo "$$" > "$1"; shift; exec "$@"' bash \
+    "$dir/to-stop" "$heavy_bin" true 7>&- >"$dir/stopped.out" 2>&1 &
+  stopped=$!
+  run_groups+=("$stopped")
+  # The flock wrapper creates this marker immediately before stopping the group.
+  timeout 5 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/to-stop.stopped" ||
+    fail "registration did not reach the queue mutex"
+  enqueue 2; later=$waiter
+  flock -u 7
+  await_output '^2$' "$dir/order"
+  [[ $(ps -o stat= -p "$stopped") == T* ]] || fail "the registration waiter was not stopped"
+  kill -CONT -- "-$stopped"
+  wait "$later" && wait "$stopped" || fail "a registration waiter failed"
+  run_groups=()
+  exec 7>&-
+  echo "fifo-stopped-registration: PASS"
+}
+
+fifo_concurrent_admission() {
+  local i entry number seq
+  local -a ticket_order=() waiters=() expected=()
+  export HEAVY_DIR="$dir/admission" HEAVY_BATCH_SLOTS=3 HEAVY_POLL=0.05 HEAVY_PROGRESS=60
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  exec 7>"$HEAVY_DIR/queue-batch.lock"
+  flock 7
+  instrument_flock
+  for ((i = 1; i <= 12; i++)); do
+    PROBE_MUTEX="$dir/probe-$i" RECORD_ADMISSION="$dir/admissions" WAITER_NUMBER=$i \
+      setsid "$heavy_bin" bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/release" \
+      7>&- >"$dir/admit-$i" 2>&1 &
+    waiters[i]=$!
+    run_groups+=("$!")
+  done
+  timeout 8 bash -c 'until [ "$(find "$1" -name "probe-*" | wc -l)" -eq 12 ]; do sleep 0.05; done' bash "$dir" ||
+    fail "all 12 registrants did not contend for the mutex"
+  flock -u 7
+  exec 7>&-
+  # All contenders have registered with PAUSE still set. Derive arrival
+  # order from their tickets, independently of launch and payload timing.
+  for i in "${!waiters[@]}"; do
+    await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/admit-$i"
+    for entry in "$HEAVY_DIR"/queue-batch.lock.ticket.*."${waiters[i]}".*; do
+      [ -d "$entry" ] || fail "waiter $i has no ticket"
+      seq=${entry#*.lock.ticket.}
+      ticket_order[${seq%%.*}]=$i
+    done
+  done
+  expected=("${ticket_order[@]}")
+  number=${expected[0]}
+  kill -STOP -- "-${waiters[number]}"
+  timeout 3 bash -c 'until [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "${waiters[number]}" ||
+    fail "first ticket did not stop"
+  rm "$HEAVY_DIR/PAUSE"
+  await_output "^${expected[3]}$" "$dir/admissions"
+  [ "$(cat "$dir/admissions")" = "$(printf '%s\n' "${expected[@]:1:3}")" ] ||
+    fail "three free slots were not admitted in runnable ticket order"
+  [[ $(ps -o stat= -p "${waiters[number]}") == T* ]] || fail "head was no longer stopped"
+  kill -CONT -- "-${waiters[number]}"
+  timeout 3 bash -c 'while [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "${waiters[number]}" ||
+    fail "first ticket did not resume"
+  touch "$dir/release"
+  await_output "^${expected[11]}$" "$dir/admissions"
+  for i in "${run_groups[@]}"; do wait "$i" || fail "an admission waiter failed"; done
+  run_groups=()
+  [ "$(cat "$dir/admissions")" = "$(printf '%s\n' "${expected[@]:1:3}" "${expected[0]}" "${expected[@]:4}")" ] ||
+    fail "contended admissions did not follow ticket order after the head resumed"
+  echo "fifo-concurrent-admission (12 contenders, 3 slots, stopped/resumed head): PASS"
+}
+
+paused_legacy_cancel() {
+  local legacy status=0
+  export HEAVY_DIR="$dir/legacy" HEAVY_POLL=0.1
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  if [ -n "${HEAVY_LEGACY_BIN:-}" ]; then
+    setsid "$HEAVY_LEGACY_BIN" true >"$dir/legacy.out" 2>&1 &
+    legacy=$!
+    run_groups+=("$legacy")
+    await_output 'host busy' "$dir/legacy.out"
+  else
+    # Pre-FIFO heavy retained this lock for its whole wait under PAUSE.
+    exec 7>"$HEAVY_DIR/queue-batch.lock"
+    flock 7
+  fi
+  instrument_flock
+  PROBE_MUTEX="$dir/detached-lock-attempt" "$heavy_bin" --detach legacy-cancel touch "$dir/legacy.ran" 7>&- >/dev/null ||
+    fail "could not start the detached waiter"
+  run_groups+=("$(cat "$HEAVY_RUN_DIR/legacy-cancel.pid")")
+  timeout 4 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/detached-lock-attempt" ||
+    fail "detached waiter did not reach the legacy mutex"
+  timeout 3 "$heavy_bin" --cancel legacy-cancel || fail "cancel blocked behind the legacy mutex during PAUSE"
+  "$heavy_bin" --wait legacy-cancel --max 1 || status=$?
+  [ "$status" -eq 143 ] && [ -e "$HEAVY_DIR/PAUSE" ] && [ ! -e "$dir/legacy.ran" ] ||
+    fail "detached cancellation did not finish cleanly under PAUSE (exit $status)"
+  unset 'run_groups[-1]'
+  if [ -n "${HEAVY_LEGACY_BIN:-}" ]; then
+    kill -KILL -- "-$legacy"
+    wait "$legacy" 2>/dev/null || true
+    unset 'run_groups[-1]'
+  else
+    exec 7>&-
+  fi
+  echo "paused-legacy-cancel: PASS"
+}
+
+fifo_poll_cost() {
+  local i mode=$1
+  queue_fixture "poll-$mode"
+  if [ "$mode" = paused ]; then touch "$HEAVY_DIR/PAUSE"; fi
+  export HEAVY_PROGRESS=60
+  for ((i = 1; i <= 32; i++)); do
+    setsid bash -x "$heavy_bin" true 7>&- >"$dir/poll-$i" 2>&1 &
+    run_groups+=("$!")
+  done
+  for ((i = 1; i <= 32; i++)); do
+    await_output '^\[heavy\] estimated queue position' "$dir/poll-$i"
+  done
+  sleep 0.6
+  for ((i = 1; i <= 32; i++)); do
+    [ "$(grep -c '^+ queue_snapshot$' "$dir/poll-$i")" -eq 1 ] ||
+      fail "$mode waiter $i ran extra full ticket scans between progress reports"
+  done
+  for i in "${run_groups[@]}"; do kill -KILL -- "-$i" 2>/dev/null || true; done
+  for i in "${run_groups[@]}"; do wait "$i" 2>/dev/null || true; done
+  run_groups=()
+  exec 7>&-
+  echo "fifo-poll-cost ($mode, 32 waiters): PASS"
 }
 
 playwright_regressions() {
@@ -284,6 +443,11 @@ export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
   fifo-order) fifo_order; exit ;;
+  fifo-stopped-registration) fifo_stopped_registration; exit ;;
+  fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
+  paused-legacy-cancel) paused_legacy_cancel; exit ;;
+  fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
+  fifo-poll-cost-saturated) fifo_poll_cost saturated; exit ;;
   fifo-killed-waiter) fifo_killed_waiter; exit ;;
   shell-test-lanes) shell_test_lanes; exit ;;
   node-test-lanes) positional_test_lanes node; exit ;;
@@ -517,6 +681,16 @@ echo "recycled-run-pid: PASS"
 fifo_order
 rm "$dir/order"
 fifo_killed_waiter
+original_path=$PATH
+rm "$dir/order"
+fifo_stopped_registration
+export PATH="$original_path"
+fifo_concurrent_admission
+export PATH="$original_path"
+paused_legacy_cancel
+export PATH="$original_path"
+fifo_poll_cost paused
+fifo_poll_cost saturated
 default_slots
 shell_test_lanes
 positional_test_lanes node
