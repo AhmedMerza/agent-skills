@@ -6,8 +6,9 @@
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
 # Targeted test runs: at most HEAVY_SLOTS (default 8) at once host-wide; every other command (batches, audits,
-# builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. One waiter per lane polls
-# for a free slot at a time. The kernel does not guarantee waiter order.
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. Each lane admits
+# live, non-stopped waiters to slots in ticket order. Stopped waiters keep their
+# ticket and are eligible again on resume. Payload start timing after admission can vary.
 # Owner lane: 1 extra slot for a person's own runs (typed in a terminal, or HEAVY_OWNER=1). Agents never take it.
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted, except in the owner lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
@@ -33,15 +34,129 @@ usage_error() { usage >&2; exit 64; }
 
 # /proc/<pid>/stat starts with PID and a parenthesized command name, which
 # can contain spaces or parentheses. After stripping it, field 3 is index 0.
+read_proc_stat() {
+  local stat
+  { read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -ra proc_fields <<< "${stat##*) }"
+  [[ ${proc_fields[0]:-} != [ZXx] && -n ${proc_fields[19]:-} ]]
+}
+
+# A ticket carries enough identity to distinguish a stopped waiter from a dead
+# waiter or a reused PID. Only dead tickets can be removed by another waiter.
+ticket_runnable() {
+  local entry=$1 pid start boot
+  local -a proc_fields
+  IFS=. read -r ticket_number pid start boot <<< "${entry#"$ticket_prefix"}"
+  [ -d "$entry" ] || return 1
+  if [[ "$ticket_number" =~ ^[1-9][0-9]*$ && "$pid" =~ ^[1-9][0-9]*$ && "$boot" == "$boot_id" ]] &&
+     read_proc_stat "$pid" && [[ "${proc_fields[19]}" == "$start" ]]; then
+    [[ "${proc_fields[0]}" != [Tt] && ! -d "$entry/unacknowledged" ]]
+  else
+    rmdir -- "$entry/unacknowledged" "$entry" 2>/dev/null || true
+    return 1
+  fi
+}
+
+# A follower watches its predecessor's ticket every poll and checks its
+# process state on a two-second timer. Ticket removal wakes followers on
+# the next poll, and a stopped predecessor is skipped on the next check.
+queue_has_predecessor() {
+  local entry earlier_exists=0
+  if [ "${no_earlier_tickets:-0}" -eq 1 ]; then return 1; fi
+  if [[ -n "${ahead:-}" && -d "$ahead" ]]; then
+    if [ "$SECONDS" -lt "$ahead_recheck" ]; then return 0; fi
+    if ticket_runnable "$ahead"; then
+      ahead_recheck=$((SECONDS + 2))
+      return 0
+    fi
+  fi
+  ahead=
+  for entry in "$ticket_prefix"*; do
+    ticket_number=${entry#"$ticket_prefix"}
+    ticket_number=${ticket_number%%.*}
+    if [[ "$ticket_number" =~ ^[1-9][0-9]*$ ]] && ((ticket_number < sequence)); then
+      if ticket_runnable "$entry"; then
+        ahead=$entry
+        ahead_recheck=$((SECONDS + 2))
+        return 0
+      fi
+      if [ -d "$entry" ]; then earlier_exists=1; fi
+    fi
+  done
+  # All earlier tickets were published before ours, so once their directories
+  # are gone, no older ticket can appear again.
+  if [ "$earlier_exists" -eq 0 ]; then no_earlier_tickets=1; fi
+  return 1
+}
+
+# Only this short-lived helper opens the mutex, in its own session. Stopping
+# a waiter or its process group cannot leave that mutex in a stopped waiter.
+# A timed flock also bounds cancellation latency behind a legacy queue head.
+if [[ ${1:-} == --queue-transaction ]]; then
+  shift
+  queue_lock=$1 ticket_prefix="$1.ticket." boot_id=$2 operation=$3
+  shift 3
+  exec 8>>"$queue_lock" || exit 1
+  flock -x -w 0.05 -E 75 8 || exit "$?"
+  if [ "$operation" = register ]; then
+    seq_file="$queue_lock.sequence"
+    sequence=0
+    if [ -e "$seq_file" ]; then
+      read -r sequence < "$seq_file" && [[ "$sequence" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
+    fi
+    ((sequence += 1))
+    printf '%s\n' "$sequence" > "$seq_file.tmp" &&
+      mv -f -- "$seq_file.tmp" "$seq_file" || exit 1
+    ticket="$ticket_prefix$sequence.$1.$2.$boot_id"
+    mkdir -- "$ticket" || exit 1
+    exec 8>&-
+    printf '%s\n' "$sequence"
+    exit
+  fi
+
+  ticket=$1 sequence=$2 pause_file=$3 no_earlier_tickets=$4
+  shift 4
+  ticket_runnable "$ticket" && ! queue_has_predecessor || exit 75
+  if [[ -n "$pause_file" && -e "$pause_file" ]]; then exit 75; fi
+  slot=0
+  for fd; do
+    ((slot += 1))
+    if flock -n "$fd"; then
+      # The waiter still has this open description. Closing our copy is
+      # insufficient on rejection, so explicitly unlock until it acks.
+      trap 'flock -u "$fd"' EXIT
+      printf '%s\n' "$slot" || exit 75
+      deadline=$((SECONDS + 2))
+      while [ "$SECONDS" -lt "$deadline" ] && ticket_runnable "$ticket"; do
+        if read -r -t 0.05 ack; then
+          [ "$ack" = ack ] || exit 75
+          if [[ -n "$pause_file" && -e "$pause_file" ]]; then exit 75; fi
+          # The accepted ack admits the waiter. A stop here holds the slot like a running payload.
+          rmdir -- "$ticket" || exit 1
+          trap - EXIT
+          exit 0
+        elif [ "$?" -le 128 ]; then
+          exit 75
+        fi
+      done
+      # A live waiter can also miss the deadline without entering T/t.
+      # Skip it until it returns from this attempt and clears the marker.
+      if [ "$SECONDS" -ge "$deadline" ] && ticket_runnable "$ticket"; then
+        mkdir -- "$ticket/unacknowledged" || exit 1
+      fi
+      exit 75
+    fi
+  done
+  exit 75
+fi
+
 run_identity() {
-  local pid=$1 stat boot_id
-  local -a fields
-  { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
-  read -ra fields <<< "${stat##*) }"
-  [[ ${fields[0]:-} != [ZX] && ${fields[2]:-} == "$pid" &&
-     ${fields[3]:-} == "$pid" && -n ${fields[19]:-} ]] || return 1
+  local pid=$1 boot_id
+  local -a proc_fields
+  read_proc_stat "$pid" || return 1
+  [[ ${proc_fields[2]:-} == "$pid" && ${proc_fields[3]:-} == "$pid" ]] || return 1
   read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
-  printf '%s %s\n' "$boot_id" "${fields[19]}"
+  printf '%s %s\n' "$boot_id" "${proc_fields[19]}"
 }
 
 live_run() {
@@ -77,6 +192,8 @@ finish_cancel() {
 cancel_detached() {
   trap '' TERM
   kill -TERM -- "-$$"
+  local fd
+  for fd in "${slot_fds[@]}"; do exec {fd}>&-; done
   # Drop inherited lock descriptors in the watchdog.
   setsid --wait "$script" --finish-cancel "$run" "$$" 8>&- 9>&-
   exit 143
@@ -91,6 +208,7 @@ fi
 export HEAVY_OWNER
 
 detached=0
+slot_fds=()
 progress="${HEAVY_PROGRESS:-60}"
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
@@ -319,6 +437,13 @@ case "${1##*/}:${2:-}" in
       esac
     done ;;
 esac
+# The SoftPOS runner compiles and executes a targeted JVM test.
+case "${1##*/}" in
+  bash|sh)
+    case "${2:-}" in
+      test/softpos_native/run.sh|./test/softpos_native/run.sh) is_test=1; has_target=1 ;;
+    esac ;;
+esac
 if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
   echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
   exit 64
@@ -339,17 +464,62 @@ if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SL
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-3}"; fi
 if [ "$HEAVY_OWNER" = 1 ]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
 poll="${HEAVY_POLL:-1}"
+numeric_poll=0
+busy_poll=$poll
+if [[ $poll =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+  numeric_poll=1
+  # Under contention, bound the retry rate even if HEAVY_POLL is shorter.
+  # The first attempt of a new head still runs as soon as it sees its turn.
+  if [ "$lane" != owner ] && [[ $poll =~ ^0*([.]([0-4][0-9]*)?)?$ ]]; then busy_poll=0.5; fi
+fi
 queue_sleep() {
-  # Bash handles a TERM trap immediately while waiting on an async child.
-  sleep "$1" 8>&- &
-  wait "$!"
+  # Read from an empty pipe with both ends open. This sleeps without forking
+  # on every poll and, like wait on an async child, responds to TERM traps.
+  if [ "$numeric_poll" -eq 1 ]; then
+    if [ -z "${poll_fd:-}" ]; then exec {poll_fd}<> <(:) || exit 1; fi
+    read -r -t "$1" -u "$poll_fd" || true
+  else
+    # Keep sleep's support for interval suffixes, for example HEAVY_POLL=1s.
+    sleep "$1" &
+    wait "$!"
+  fi
 }
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
-exec 8>"$dir/$qlock"
-# Use the kernel's existing flock queue for both ordering and progress.
+queue_lock="$dir/$qlock"
+ticket_prefix="$queue_lock.ticket."
+read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
+read_proc_stat "$$" || exit 1
+start_time=${proc_fields[19]}
+
+queue_transaction() {
+  exec setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-transaction "$queue_lock" "$boot_id" "$@"
+}
+while :; do
+  status=0
+  sequence=$(queue_transaction register "$$" "$start_time") || status=$?
+  case "$status" in
+    0) break ;;
+    75) queue_sleep "$poll" ;;
+    *) exit 1 ;;
+  esac
+done
+ticket="$ticket_prefix$sequence.$$.$start_time.$boot_id"
+
+queue_snapshot() {
+  local entry
+  position=1
+  waiting=0
+  for entry in "$ticket_prefix"*; do
+    if ticket_runnable "$entry"; then
+      ((waiting += 1))
+      if ((ticket_number < sequence)); then ((position += 1)); fi
+    fi
+  done
+}
+
 queue_status() {
-  local waiter=$1 device inode major minor device_key slot slot_keys= message
-  read -r device inode < <(stat -Lc '%d %i' -- "$dir/$qlock")
+  local device major minor device_key slot slot_keys= used message
+  device=$(stat -Lc %d -- "$dir/$qlock") || return
   # Decode Linux dev_t for the device:inode keys in /proc/locks.
   major=$(((device >> 8) & 0xfff))
   minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
@@ -359,80 +529,88 @@ queue_status() {
       slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
     fi
   done
-  message=$(awk -v queue="$device_key:$inode" -v waiter="$waiter" -v slots="${slot_keys:-}" -v cap="$n" '
+  used=$(awk -v slots="$slot_keys" '
     BEGIN {
-      position = waiting = 1
       count = split(slots, keys)
       for (i = 1; i <= count; i++) slot[keys[i]] = 1
     }
     $2 == "FLOCK" && $6 in slot { used++ }
-    $2 == "->" && $3 == "FLOCK" && $7 == queue {
-      waiting++
-      if ($6 == waiter) position = waiting
-    }
-    END { printf "estimated queue position: queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
+    END { print used + 0 }
   ' /proc/locks)
+  message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"
   echo "[heavy] $message" >&2
   save_status "$message"
 }
 
-if ! flock -n 8; then
-  flock 8 &
-  locker=$!
-  if [ "$detached" = 0 ]; then
-    trap 'kill "$locker" 2>/dev/null; exit 143' TERM
-    trap 'kill "$locker" 2>/dev/null; exit 130' INT
-    trap 'kill "$locker" 2>/dev/null; exit 129' HUP
-  fi
-  next_report=$SECONDS
-  while kill -0 "$locker" 2>/dev/null; do
-    queue_sleep 1
-    if [ "$SECONDS" -ge "$next_report" ] && kill -0 "$locker" 2>/dev/null; then
-      queue_status "$locker"
-      next_report=$((SECONDS + progress))
-    fi
-  done
-  wait "$locker" || exit 1
-  unset locker
-  if [ "$detached" = 0 ]; then trap - TERM INT HUP; fi
-fi
-echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
+head_said=0
 paused_said=0
+no_earlier_tickets=0
 next_report=$SECONDS
-report_if_due() {
+pause_file="$dir/PAUSE"
+if [ "$lane" = owner ]; then pause_file=; fi
+while :; do
+  delay=$busy_poll
+  if [[ -n "$pause_file" && -e "$pause_file" ]]; then
+    delay=$poll
+    if [ "$paused_said" -eq 0 ]; then
+      echo "[heavy] host busy: waiting (host-guard pause)" >&2
+      paused_said=1
+    fi
+  elif ! queue_has_predecessor; then
+    if [ "$head_said" -eq 0 ]; then
+      echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
+      head_said=1
+    fi
+    # Share open descriptions so the helper can hand off a lock without
+    # releasing it between acknowledgement and the payload.
+    for ((s = 1; s <= n; s++)); do
+      exec {fd}>>"$dir/$pre$s" || exit 1
+      slot_fds+=("$fd")
+    done
+    status=0
+    coproc admission {
+      queue_transaction admit "$ticket" "$sequence" "$pause_file" \
+        "$no_earlier_tickets" "${slot_fds[@]}"
+    }
+    admission_pid=$!
+    # The helper may already have exited (no slot). Keep SIGPIPE from a
+    # reservation that expires before the ack confined to the writer.
+    {
+      read -r acquired && (printf 'ack\n') >&6
+    } 2>/dev/null <&"${admission[0]:--}" 6>&"${admission[1]:--}" || true
+    wait "$admission_pid" || status=$?
+    if [ "$status" -eq 0 ]; then
+      fd=${slot_fds[acquired - 1]}
+      exec 9>&"$fd"
+    elif [ "$status" -ne 75 ]; then
+      exit 1
+    elif [ -d "$ticket/unacknowledged" ]; then
+      rmdir -- "$ticket/unacknowledged" || exit 1
+    fi
+    for fd in "${slot_fds[@]}"; do exec {fd}>&-; done
+    slot_fds=()
+    if [ "$status" -eq 0 ]; then break; fi
+  fi
   if [ "$SECONDS" -ge "$next_report" ]; then
-    queue_status 0
+    queue_snapshot
+    queue_status
     next_report=$((SECONDS + progress))
   fi
-}
-while :; do
-  # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
-  if [ "$lane" != owner ] && [ -e "$dir/PAUSE" ]; then
-    [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
-    report_if_due
-    queue_sleep "$poll"; continue
-  fi
-  for s in $(seq 1 "$n"); do
-    exec 9>"$dir/$pre$s"
-    if flock -n 9; then
-      echo "[heavy] $lane slot $s/$n acquired $(date +%T)" >&2
-      exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
-      if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
-        save_status "started $(date +%s)"
-      fi
-      # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
-      # container, dev server) must not inherit the lock and hold the slot.
-      nice -n 19 "${args[@]}" 9>&- <&0 &
-      child=$!
-      if [ "$detached" = 0 ]; then
-        trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
-      fi
-      wait "$child"; rc=$?
-      while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
-      exit "$rc"
-    fi
-    exec 9>&-
-  done
-  report_if_due
-  queue_sleep "$poll"
+  queue_sleep "$delay"
 done
+
+if [ -n "${poll_fd:-}" ]; then exec {poll_fd}>&-; fi
+echo "[heavy] $lane slot $acquired/$n acquired $(date +%T)" >&2
+if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+  save_status "started $(date +%s)"
+fi
+# Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
+# container, dev server) must not inherit the lock and hold the slot.
+nice -n 19 "${args[@]}" 9>&- <&0 &
+child=$!
+if [ "$detached" = 0 ]; then
+  trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+fi
+wait "$child"; rc=$?
+while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+exit "$rc"
