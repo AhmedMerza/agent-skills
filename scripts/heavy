@@ -6,8 +6,8 @@
 #   heavy npm test -- src/foo.spec.ts          heavy pytest tests/test_foo.py
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
 # Targeted test runs: at most HEAVY_SLOTS (default 8) at once host-wide; every other command (batches, audits,
-# builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. One waiter per lane polls
-# for a free slot at a time. The kernel does not guarantee waiter order.
+# builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. Each lane admits
+# waiters in ticket order, and only its first live waiter checks for a free slot.
 # Owner lane: 1 extra slot for a person's own runs (typed in a terminal, or HEAVY_OWNER=1). Agents never take it.
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted, except in the owner lane.
 # Test commands without a file/dir/filter target are refused: CI runs the full suite, never a local run.
@@ -33,15 +33,20 @@ usage_error() { usage >&2; exit 64; }
 
 # /proc/<pid>/stat starts with PID and a parenthesized command name, which
 # can contain spaces or parentheses. After stripping it, field 3 is index 0.
+read_proc_stat() {
+  local stat
+  { read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -ra proc_fields <<< "${stat##*) }"
+  [[ ${proc_fields[0]:-} != [ZXx] && -n ${proc_fields[19]:-} ]]
+}
+
 run_identity() {
-  local pid=$1 stat boot_id
-  local -a fields
-  { read -r stat < "/proc/$pid/stat"; } 2>/dev/null || return 1
-  read -ra fields <<< "${stat##*) }"
-  [[ ${fields[0]:-} != [ZX] && ${fields[2]:-} == "$pid" &&
-     ${fields[3]:-} == "$pid" && -n ${fields[19]:-} ]] || return 1
+  local pid=$1 boot_id
+  local -a proc_fields
+  read_proc_stat "$pid" || return 1
+  [[ ${proc_fields[2]:-} == "$pid" && ${proc_fields[3]:-} == "$pid" ]] || return 1
   read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
-  printf '%s %s\n' "$boot_id" "${fields[19]}"
+  printf '%s %s\n' "$boot_id" "${proc_fields[19]}"
 }
 
 live_run() {
@@ -319,6 +324,13 @@ case "${1##*/}:${2:-}" in
       esac
     done ;;
 esac
+# A direct Bash invocation of a named test runner is a targeted test.
+if [[ ${1##*/} == bash ]]; then
+  case "/${2:-}/" in
+    */../*) ;;
+    /test/?*/run.sh/|/./test/?*/run.sh/) is_test=1; has_target=1 ;;
+  esac
+fi
 if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
   echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
   exit 64
@@ -345,11 +357,51 @@ queue_sleep() {
   wait "$!"
 }
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
-exec 8>"$dir/$qlock"
-# Use the kernel's existing flock queue for both ordering and progress.
+exec 8>"$dir/$qlock" || exit 1
+seq_file="$dir/$qlock.sequence"
+ticket_prefix="$dir/$qlock.ticket."
+read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
+read_proc_stat "$$" || exit 1
+
+# The short mutex serializes registration and admission. Never hold it
+# while waiting for a slot. A directory name publishes a complete ticket
+# in one operation and carries enough identity to detect PID reuse.
+flock -x 8 || exit 1
+sequence=0
+if [ -e "$seq_file" ]; then
+  read -r sequence < "$seq_file" && [[ "$sequence" =~ ^(0|[1-9][0-9]*)$ ]] || exit 1
+fi
+((sequence += 1))
+printf '%s\n' "$sequence" > "$seq_file.tmp" &&
+  mv -f -- "$seq_file.tmp" "$seq_file" || exit 1
+ticket="$ticket_prefix$sequence.$$.${proc_fields[19]}.$boot_id"
+mkdir -- "$ticket" || exit 1
+flock -u 8 || exit 1
+
+# ponytail: Scan the lane's tickets under the mutex. This is linear in the
+# number of waiters per poll. For much larger queues, cache the live head
+# and scan the whole lane only for progress reports.
+queue_snapshot() {
+  local entry number pid start boot
+  local -a proc_fields
+  position=1
+  waiting=0
+  for entry in "$ticket_prefix"*; do
+    [ -d "$entry" ] || continue
+    IFS=. read -r number pid start boot <<< "${entry#"$ticket_prefix"}"
+    if [[ "$number" =~ ^[1-9][0-9]*$ && "$pid" =~ ^[1-9][0-9]*$ && "$boot" == "$boot_id" ]] &&
+       read_proc_stat "$pid" && [[ "${proc_fields[19]}" == "$start" ]]; then
+      ((waiting += 1))
+      if ((number < sequence)); then ((position += 1)); fi
+    else
+      rmdir -- "$entry" 2>/dev/null || true
+    fi
+  done
+}
+
 queue_status() {
-  local waiter=$1 device inode major minor device_key slot slot_keys= message
-  read -r device inode < <(stat -Lc '%d %i' -- "$dir/$qlock")
+  local device major minor device_key slot slot_keys= used message
+  device=$(stat -Lc %d -- "$dir/$qlock") || return
   # Decode Linux dev_t for the device:inode keys in /proc/locks.
   major=$(((device >> 8) & 0xfff))
   minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
@@ -359,80 +411,73 @@ queue_status() {
       slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
     fi
   done
-  message=$(awk -v queue="$device_key:$inode" -v waiter="$waiter" -v slots="${slot_keys:-}" -v cap="$n" '
+  used=$(awk -v slots="$slot_keys" '
     BEGIN {
-      position = waiting = 1
       count = split(slots, keys)
       for (i = 1; i <= count; i++) slot[keys[i]] = 1
     }
     $2 == "FLOCK" && $6 in slot { used++ }
-    $2 == "->" && $3 == "FLOCK" && $7 == queue {
-      waiting++
-      if ($6 == waiter) position = waiting
-    }
-    END { printf "estimated queue position: queued %d of %d waiting, slots used %d/%d", position, waiting, used, cap }
+    END { print used + 0 }
   ' /proc/locks)
+  message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"
   echo "[heavy] $message" >&2
   save_status "$message"
 }
 
-if ! flock -n 8; then
-  flock 8 &
-  locker=$!
-  if [ "$detached" = 0 ]; then
-    trap 'kill "$locker" 2>/dev/null; exit 143' TERM
-    trap 'kill "$locker" 2>/dev/null; exit 130' INT
-    trap 'kill "$locker" 2>/dev/null; exit 129' HUP
-  fi
-  next_report=$SECONDS
-  while kill -0 "$locker" 2>/dev/null; do
-    queue_sleep 1
-    if [ "$SECONDS" -ge "$next_report" ] && kill -0 "$locker" 2>/dev/null; then
-      queue_status "$locker"
-      next_report=$((SECONDS + progress))
-    fi
-  done
-  wait "$locker" || exit 1
-  unset locker
-  if [ "$detached" = 0 ]; then trap - TERM INT HUP; fi
-fi
-echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
+head_said=0
 paused_said=0
 next_report=$SECONDS
-report_if_due() {
+while :; do
+  flock -x 8 || exit 1
+  queue_snapshot
+  acquired=
+  paused=0
+  if [ "$position" -eq 1 ]; then
+    # host-guard PAUSE: take no NEW slot (runs already holding one continue).
+    if [ "$lane" != owner ] && [ -e "$dir/PAUSE" ]; then
+      paused=1
+    else
+      for s in $(seq 1 "$n"); do
+        exec 9>"$dir/$pre$s" || exit 1
+        if flock -n 9; then
+          rmdir -- "$ticket" || exit 1
+          acquired=$s
+          break
+        fi
+        exec 9>&-
+      done
+    fi
+  fi
+  flock -u 8 || exit 1
+
+  if [ "$position" -eq 1 ] && [ "$head_said" -eq 0 ]; then
+    echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
+    head_said=1
+  fi
+  if [ -n "$acquired" ]; then break; fi
+  if [ "$paused" -eq 1 ] && [ "$paused_said" -eq 0 ]; then
+    echo "[heavy] host busy: waiting (host-guard pause)" >&2
+    paused_said=1
+  fi
   if [ "$SECONDS" -ge "$next_report" ]; then
-    queue_status 0
+    queue_status
     next_report=$((SECONDS + progress))
   fi
-}
-while :; do
-  # host-guard PAUSE: under high load take no NEW slot (runs already holding one continue)
-  if [ "$lane" != owner ] && [ -e "$dir/PAUSE" ]; then
-    [ "$paused_said" = 1 ] || { echo "[heavy] host busy: waiting (host-guard pause)" >&2; paused_said=1; }
-    report_if_due
-    queue_sleep "$poll"; continue
-  fi
-  for s in $(seq 1 "$n"); do
-    exec 9>"$dir/$pre$s"
-    if flock -n 9; then
-      echo "[heavy] $lane slot $s/$n acquired $(date +%T)" >&2
-      exec 8>&-   # leave the queue; keep the slot (fd 9) for the run
-      if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
-        save_status "started $(date +%s)"
-      fi
-      # Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
-      # container, dev server) must not inherit the lock and hold the slot.
-      nice -n 19 "${args[@]}" 9>&- <&0 &
-      child=$!
-      if [ "$detached" = 0 ]; then
-        trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
-      fi
-      wait "$child"; rc=$?
-      while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
-      exit "$rc"
-    fi
-    exec 9>&-
-  done
-  report_if_due
   queue_sleep "$poll"
 done
+
+echo "[heavy] $lane slot $acquired/$n acquired $(date +%T)" >&2
+exec 8>&-
+if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+  save_status "started $(date +%s)"
+fi
+# Run as a child WITHOUT fd 9: a daemon the command leaves behind (DB
+# container, dev server) must not inherit the lock and hold the slot.
+nice -n 19 "${args[@]}" 9>&- <&0 &
+child=$!
+if [ "$detached" = 0 ]; then
+  trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+fi
+wait "$child"; rc=$?
+while kill -0 "$child" 2>/dev/null; do wait "$child"; rc=$?; done
+exit "$rc"

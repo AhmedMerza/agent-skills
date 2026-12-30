@@ -69,6 +69,95 @@ assert_lane() {
     fail "$*: expected $lane lane, got: $output"
 }
 
+shell_test_lanes() (
+  mkdir -p "$dir/test/softpos_native" "$dir/scripts"
+  touch "$dir/test/softpos_native/run.sh" "$dir/scripts/run.sh"
+  cd "$dir" || exit 1
+  assert_lane test bash test/softpos_native/run.sh
+  assert_lane test /usr/bin/bash ./test/softpos_native/run.sh
+  assert_lane batch bash scripts/run.sh
+  assert_lane batch bash -c 'bash test/softpos_native/run.sh'
+  echo "shell-test-lanes: PASS"
+)
+
+queue_fixture() {
+  export HEAVY_DIR="$dir/$1-slots" HEAVY_POLL=0.1 HEAVY_PROGRESS=1
+  mkdir "$HEAVY_DIR"
+  exec 7>"$HEAVY_DIR/batch1"
+  flock 7
+}
+
+enqueue() {
+  local number=$1
+  setsid "$heavy_bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$dir/order" \
+    7>&- >"$dir/waiter-$number" 2>&1 &
+  waiter=$!
+  run_groups+=("$waiter")
+}
+
+fifo_order() {
+  local i second first expected actual
+  queue_fixture fifo
+  enqueue 1; first=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+  # Stop the second arrival after its report, when it is outside the
+  # queue mutex. Its ticket must survive across the first handoff.
+  HEAVY_POLL=2 enqueue 2; second=$waiter
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+  kill -STOP -- "-$second" || fail "could not stop the second waiter"
+  for ((i = 3; i <= 19; i++)); do
+    enqueue "$i"
+    await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/waiter-$i"
+  done
+  flock -u 7
+  wait "$first" || fail "first waiter failed"
+  enqueue 20
+  await_output 'queued [0-9]+ of [0-9]+ waiting|batch slot 1/1 acquired' "$dir/waiter-20"
+  kill -CONT -- "-$second" || fail "second waiter disappeared before its turn"
+  for i in "${run_groups[@]}"; do
+    wait "$i" || fail "waiter $i failed"
+  done
+  run_groups=()
+  exec 7>&-
+  expected=$(seq 20)
+  actual=$(cat "$dir/order")
+  [ "$actual" = "$expected" ] || fail "FIFO start order was $(paste -sd, "$dir/order"); expected 1 through 20"
+  echo "fifo-order (20 waiters): PASS"
+}
+
+fifo_killed_waiter() {
+  local first second third boot reused_ticket
+  queue_fixture killed
+  enqueue 1; first=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+  enqueue 2; second=$waiter
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+  kill -KILL -- "-$first" || fail "could not kill the head waiter"
+  wait "$first" 2>/dev/null || true
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-2"
+  # Simulate PID reuse by adding an older ticket with the live PID and
+  # a different start time. It must not add to the visible queue.
+  read -r boot < /proc/sys/kernel/random/boot_id
+  reused_ticket="$HEAVY_DIR/queue-batch.lock.ticket.1.$second.0.$boot"
+  mkdir "$reused_ticket"
+  enqueue 3; third=$waiter
+  await_output 'queued 1 of 2 waiting' "$dir/waiter-2"
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-3"
+  [ ! -e "$reused_ticket" ] || fail "reused PID ticket was not cleaned up"
+  awk '/queued [0-9]+ of [0-9]+ waiting/ {
+    for (i = 1; i <= NF; i++) if ($i == "queued") position = $(i+1) + 0
+    if (previous && position > previous) exit 1
+    previous = position
+  }' "$dir/waiter-2" || fail "waiter 2 moved backwards in the queue"
+  flock -u 7
+  await_output '^3$' "$dir/order"
+  wait "$second" && wait "$third" || fail "a surviving waiter failed"
+  run_groups=()
+  exec 7>&-
+  [ "$(cat "$dir/order")" = $'2\n3' ] || fail "surviving waiters ran out of order"
+  echo "fifo-killed-waiter and monotonic position: PASS"
+}
+
 playwright_regressions() {
   local status=0
   mkdir -p "$dir/bin"
@@ -194,6 +283,9 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
+  fifo-order) fifo_order; exit ;;
+  fifo-killed-waiter) fifo_killed_waiter; exit ;;
+  shell-test-lanes) shell_test_lanes; exit ;;
   node-test-lanes) positional_test_lanes node; exit ;;
   dart-test-lanes) positional_test_lanes dart; exit ;;
   playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
@@ -342,8 +434,8 @@ status=0
 "$heavy_bin" npx playwright test example.spec.ts >"$dir/playwright-targeted" 2>&1
 [ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-targeted" || fail "targeted Playwright run missed the test lane"
 
-# FINDING 1: queued cancellation must also stop the blocked flock helper.
-exec 7>"$HEAVY_DIR/queue-batch.lock"
+# FINDING 1: cancelling a queued run releases its place without running the payload.
+exec 7>"$HEAVY_DIR/batch1"
 flock 7
 "$heavy_bin" --detach cancel-queued touch "$dir/cancel-queued.ran" 7>&- >/dev/null
 queued_pid=$(cat "$HEAVY_RUN_DIR/cancel-queued.pid")
@@ -422,7 +514,11 @@ status=0
 unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
+fifo_order
+rm "$dir/order"
+fifo_killed_waiter
 default_slots
+shell_test_lanes
 positional_test_lanes node
 positional_test_lanes dart
 playwright_regressions
