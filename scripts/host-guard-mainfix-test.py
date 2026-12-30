@@ -17,6 +17,8 @@ import os
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+import signal
+import time
 
 assert sys.argv[1] == 'api'
 url = urlsplit(sys.argv[2])
@@ -31,6 +33,9 @@ if path.endswith('/merge_requests') and 'expected_at_discovery' in data:
     config = Path(os.environ['HOST_GUARD_CONFIG']).read_text()
     for lane, limit in data['expected_at_discovery'].items():
         assert f'id = {lane}\n  limit = {limit}\n' in config
+if path == data.get('stall'):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(60)
 if path == data.get('fail'):
     print('private response', file=sys.stderr)
     sys.exit(1)
@@ -124,20 +129,22 @@ class MainFixTest(unittest.TestCase):
             state = self.run_guard(load)
             self.assert_limits(**{'4': 5, '12': 1, '15': 3})
             self.assertEqual(state['limits'], {'4': 8})
-            self.assertEqual(state['mainfix_boost'], {'4': 2, '12': -1, '15': -1})
+            self.assertEqual(state['mainfix_transfer'], {
+                '4': {'orig': 8, 'boost': 2}, '12': {'orig': 2, 'taken': 1}, '15': {'orig': 4, 'taken': 1},
+            })
         self.pending(1)
         self.run_guard()
         self.assert_limits(**{'4': 4, '12': 1})
         self.pending(0)
         state = self.run_guard()
         self.assert_limits()
-        self.assertNotIn('mainfix_boost', state)
+        self.assertNotIn('mainfix_transfer', state)
         self.assertIn('main-fix 151 !1177: runner #15 adjustment -1 -> +0',
                       (self.state / 'guard.log').read_text())
 
     def test_hot_no_new_boost(self):
         self.pending(2)
-        self.assertNotIn('mainfix_boost', self.run_guard(85.01))
+        self.assertNotIn('mainfix_transfer', self.run_guard(85.01))
         self.assert_limits()
         self.run_guard(85)
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
@@ -192,40 +199,115 @@ class MainFixTest(unittest.TestCase):
         self.assert_limits(**{'4': 8})
         self.assertEqual(state['limits'], {})
         self.assertNotIn('cfg_sha', state)
-        self.assertNotIn('mainfix_boost', state)
+        self.assertNotIn('mainfix_transfer', state)
 
-    def test_hash_recovery_preserves_operator_edit_and_releases_donors(self):
+    def instrument(self, before='', after_replace=''):
+        script = self.root / 'instrumented.sh'
+        source = GUARD.read_text()
+        if before:
+            anchor = "sd = os.environ['SD']\n"
+            self.assertIn(anchor, source)
+            source = source.replace(anchor, anchor + before)
+        if after_replace:
+            anchor = '        os.replace(tmp, CFG)\n'
+            self.assertIn(anchor, source)
+            source = source.replace(anchor, anchor + after_replace)
+        script.write_text(source)
+        script.chmod(0o700)
+        return script
+
+    def test_hash_mismatch_drops_transfer_and_retains_donor_origs(self):
         self.pending(2)
-        state = self.run_guard()
+        self.run_guard()
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
         self.config.write_text(self.config_for(self.base | {4: 1, 12: 1, 15: 3}))
         self.data['mrs'].clear()
-        self.run_guard()  # The mismatch is reported and the config stays untouched.
+        state = self.run_guard()
         self.assert_limits(**{'4': 1, '12': 1, '15': 3})
+        self.assertFalse(any(k.startswith('mainfix_') for k in state), state)
+        self.assertEqual(state['limits'], {'4': 8, '12': 2, '15': 4})
+        self.assertIn('dropping main-fix transfer', (self.state / 'guard.log').read_text())
+        del state['cfg_sha']
+        (self.state / 'state.json').write_text(json.dumps(state))
+        for _ in range(3):
+            self.run_guard(60)
+        self.assert_limits(**{'4': 1})
+
+    def test_interrupted_cut_keeps_original_when_config_is_edited(self):
+        self.seed(orig={}, **{'4': 8})
+        self.env['HOST_GUARD_LIMITS'] = '4:3,15:2'
+        self.run_guard(100)
+        self.run_guard(100)
+        script = self.instrument(after_replace='        os._exit(97)\n')
+        self.run_guard(100, script=script, returncode=97)
+        # One changed lane matches the pre-cut config, the other the applied cut.
+        self.config.write_text(self.config_for(self.base | {15: 2}))
+        state = self.run_guard(100)
+        self.assertEqual(state['limits'].get('15'), 4)
+        self.assert_limits(**{'15': 2})
+
+    def test_missing_config_does_not_skip_overload_pause(self):
         path = self.state / 'state.json'
         state = json.loads(path.read_text())
-        del state['cfg_sha']
+        state['pending_write'] = {'state': state.copy()}
         path.write_text(json.dumps(state))
-        state = self.run_guard()
-        self.assert_limits(**{'4': 1})
-        self.assertNotIn('mainfix_boost', state)
+        self.config.unlink()
+        self.fixture.write_text(json.dumps(self.data))
+        for _ in range(3):
+            subprocess.run([str(GUARD)], env=dict(self.env, HOST_GUARD_LOAD='100'), timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue((Path(self.env['HEAVY_DIR']) / 'PAUSE').exists())
 
-    def test_interrupted_write_recovers_expected_limits(self):
-        crashing = self.root / 'interrupted.sh'
-        source = GUARD.read_text()
-        line = '        os.replace(tmp, CFG)\n'
-        self.assertIn(line, source)
-        crashing.write_text(source.replace(line, line + '        os._exit(97)\n'))
-        crashing.chmod(0o700)
+    def test_syncs_files_and_parent_directories(self):
+        trace = self.root / 'syncs'
+        script = self.instrument(before=f"""
+replace = os.replace
+fsync = os.fsync
+def record(event, path):
+    with open({str(trace)!r}, 'a') as f:
+        f.write(f'{{event}} {{path}}\\n')
+def traced_replace(src, dst):
+    record('source', src)
+    replace(src, dst)
+    record('replace', dst)
+def traced_fsync(fd):
+    fsync(fd)
+    record('fsync', os.readlink(f'/proc/self/fd/{{fd}}'))
+os.replace = traced_replace
+os.fsync = traced_fsync
+""")
         self.pending(2)
-        self.run_guard(script=crashing, returncode=97)
-        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
-        state = self.run_guard()
-        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
-        self.assertEqual(state['mainfix_expected'], {'4': 5, '12': 1, '15': 3})
-        self.pending(0)
-        self.run_guard()
-        self.assert_limits()
+        self.run_guard(script=script)
+        events = trace.read_text().splitlines()
+        for target, temp in ((self.config, '.config.toml.host-'), (self.state / 'state.json', '.state-')):
+            self.assertIn(f'replace {target}', events)
+            for i, event in enumerate(events):
+                if event == f'replace {target}':
+                    self.assertEqual(events[i + 1:i + 2], [f'fsync {target.parent}'])
+                    source = events[i - 1].removeprefix('source ')
+                    self.assertTrue(source.startswith(str(target.parent / temp)), events)
+                    self.assertIn(f'fsync {source}', events[:i - 1])
+
+    def test_stalled_glab_cannot_extend_discovery_deadline(self):
+        # SIGKILL normally stops sleep instantly. Stall the wait path too, as a kernel
+        # I/O stall would, so the old in-process alarm cannot unwind subprocess.run.
+        script = self.instrument(before="""
+wait = subprocess.Popen.wait
+def stalled_wait(proc, *args, **kwargs):
+    if proc.args[:3] == [os.environ['HOST_GUARD_GLAB'], 'api', 'runners/1'] and kwargs.get('timeout') is None:
+        wait(proc)
+        time.sleep(30)
+    return wait(proc, *args, **kwargs)
+subprocess.Popen.wait = stalled_wait
+""")
+        self.data['stall'] = 'runners/1'
+        started = time.monotonic()
+        try:
+            self.run_guard(script=script, timeout=25)
+        except subprocess.TimeoutExpired:
+            self.fail('guard still waiting for stuck glab after 25 seconds')
+        self.assertLessEqual(time.monotonic() - started, 25)
+        self.assertIn('overall timeout', (self.state / 'guard.log').read_text())
 
     def test_outage_expires_after_three_runs(self):
         self.pending(2)
@@ -236,7 +318,7 @@ class MainFixTest(unittest.TestCase):
             self.assert_limits(**{'4': 5, '12': 1, '15': 3})
         state = self.run_guard()
         self.assert_limits()
-        self.assertNotIn('mainfix_boost', state)
+        self.assertNotIn('mainfix_transfer', state)
 
     def test_hot_cut_wins_during_outage(self):
         self.pending(2)
@@ -330,7 +412,7 @@ class MainFixTest(unittest.TestCase):
                 self.seed(**{str(i): n for i, n in limits.items()})
                 state = self.run_guard()
                 self.assert_limits()
-                self.assertNotIn('mainfix_boost', state)
+                self.assertNotIn('mainfix_transfer', state)
                 # Positive control: the same fixture grants one slot with an eligible donor.
                 self.seed(**{str(i): n for i, n in (limits | {15: 2}).items()})
                 self.run_guard()
