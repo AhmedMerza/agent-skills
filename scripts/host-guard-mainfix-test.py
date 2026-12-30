@@ -1,6 +1,7 @@
 """Exercise the cron entry point with scratch files and a fake GitLab."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -93,12 +94,23 @@ class MainFixTest(unittest.TestCase):
             mrs={'projects/151/merge_requests': [{'iid': 1177, 'labels': ['main-fix']}]},
             jobs=[],
         )
+        self.baseline_script = self.root / 'baseline.sh'
+        self.baseline_script.write_bytes(subprocess.check_output(
+            ['git', '-C', str(Path(__file__).resolve().parent), 'show', f'{BASELINE}:scripts/host-guard.sh']))
+        self.baseline_script.chmod(0o700)
+        self.normal_config = self.root / 'normal.toml'
+        self.normal_state = self.root / 'normal-state'
+        self.normal_state.mkdir()
         self.seed()
+        self.addCleanup(self.assert_all_restored)
 
     def seed(self, orig=None, **limits):
         self.base = CUT_LIMITS | {int(i): n for i, n in limits.items()}
-        self.config.write_text(self.config_for(self.base))
-        (self.state / 'state.json').write_text(json.dumps({'limits': {'4': 8} if orig is None else orig}))
+        orig = {'4': 8} if orig is None else orig
+        self.originals = self.base | {int(i): n for i, n in orig.items()}
+        for config, state in ((self.config, self.state), (self.normal_config, self.normal_state)):
+            config.write_text(self.config_for(self.base))
+            (state / 'state.json').write_text(json.dumps({'limits': orig}))
 
     def config_for(self, limits):
         return 'concurrent = 50\n' + ''.join(
@@ -110,7 +122,34 @@ class MainFixTest(unittest.TestCase):
         self.fixture.write_text(json.dumps(self.data))
         result = subprocess.run([str(script)], env=dict(self.env, HOST_GUARD_LOAD=str(load)), timeout=timeout)
         self.assertEqual(result.returncode, returncode)
+        normal = dict(self.env, HOST_GUARD_LOAD=str(load), HOST_GUARD_CONFIG=str(self.normal_config),
+                      HOST_GUARD_STATE_DIR=str(self.normal_state), HEAVY_DIR=str(self.root / 'normal-heavy'),
+                      REQUESTS=str(self.root / 'normal-requests'), HOST_GUARD_ALERT_FILE=str(self.root / 'normal-alerts'))
+        subprocess.run([str(self.baseline_script)], env=normal, timeout=timeout, check=True)
+        if self.config.exists():
+            actual = self.read_limits(self.config)
+            baseline = self.read_limits(self.normal_config)
+            self.assertTrue(all(n >= 1 for n in actual.values()), actual)
+            self.assertLessEqual(sum(actual.values()), sum(baseline.values()), (actual, baseline))
         return json.loads((self.state / 'state.json').read_text())
+
+    def read_limits(self, config):
+        return {int(i): int(n) for i, n in re.findall(r'  id = (\d+)\n  limit = (-?\d+)', config.read_text())}
+
+    def assert_all_restored(self):
+        self.data.pop('fail', None)
+        self.data.pop('stall', None)
+        self.data.pop('expected_at_discovery', None)
+        self.data.pop('token', None)
+        self.data['jobs'] = []
+        self.env.pop('HOST_GUARD_TOKEN_FILE', None)
+        self.env['HOST_GUARD_DISK_FREE_GB'] = '180'
+        self.clear_hash()
+        for _ in range(len(self.originals) + 1):
+            state = self.run_guard(50)
+            if not state['limits']:
+                break
+        self.assertEqual(self.read_limits(self.config), self.originals)
 
     def pending(self, count):
         self.data['jobs'] = [
@@ -118,9 +157,9 @@ class MainFixTest(unittest.TestCase):
             for i in range(count)
         ]
 
-    def assert_limits(self, **limits):
+    def assert_limits(self, suffix='', **limits):
         expected = self.base | {int(i): n for i, n in limits.items()}
-        self.assertEqual(self.config.read_text(), self.config_for(expected))
+        self.assertEqual(self.config.read_text(), self.config_for(expected) + suffix)
 
     def test_fixed_floor_decrease_and_end(self):
         # #12 has one spare slot, so the second comes from restored runner #15.
@@ -129,9 +168,7 @@ class MainFixTest(unittest.TestCase):
             state = self.run_guard(load)
             self.assert_limits(**{'4': 5, '12': 1, '15': 3})
             self.assertEqual(state['limits'], {'4': 8})
-            self.assertEqual(state['mainfix_transfer'], {
-                '4': {'orig': 8, 'boost': 2}, '12': {'orig': 2, 'taken': 1}, '15': {'orig': 4, 'taken': 1},
-            })
+            self.assertNotIn('mainfix_transfer', state)
         self.pending(1)
         self.run_guard()
         self.assert_limits(**{'4': 4, '12': 1})
@@ -139,13 +176,13 @@ class MainFixTest(unittest.TestCase):
         state = self.run_guard()
         self.assert_limits()
         self.assertNotIn('mainfix_transfer', state)
-        self.assertIn('main-fix 151 !1177: runner #15 adjustment -1 -> +0',
-                      (self.state / 'guard.log').read_text())
+        self.assertNotIn('guard_limits', state)
+        self.assertIn('main-fix 151 !1177: funded slots 2', (self.state / 'guard.log').read_text())
 
-    def test_hot_no_new_boost(self):
+    def test_hot_run_can_start_a_funded_loan(self):
         self.pending(2)
-        self.assertNotIn('mainfix_transfer', self.run_guard(85.01))
-        self.assert_limits()
+        self.run_guard(85.01)
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
         self.run_guard(85)
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
 
@@ -216,22 +253,83 @@ class MainFixTest(unittest.TestCase):
         script.chmod(0o700)
         return script
 
-    def test_hash_mismatch_drops_transfer_and_retains_donor_origs(self):
+    def test_hash_recovery_cannot_write_a_negative_limit(self):
         self.pending(2)
         self.run_guard()
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
         self.config.write_text(self.config_for(self.base | {4: 1, 12: 1, 15: 3}))
-        self.data['mrs'].clear()
-        state = self.run_guard()
+        self.pending(0)
+        self.run_guard()
         self.assert_limits(**{'4': 1, '12': 1, '15': 3})
-        self.assertFalse(any(k.startswith('mainfix_') for k in state), state)
-        self.assertEqual(state['limits'], {'4': 8, '12': 2, '15': 4})
-        self.assertIn('dropping main-fix transfer', (self.state / 'guard.log').read_text())
-        del state['cfg_sha']
-        (self.state / 'state.json').write_text(json.dumps(state))
-        for _ in range(3):
+        self.clear_hash()
+        self.run_guard()
+        self.assert_limits()
+
+    def clear_hash(self):
+        for directory in (self.state, self.normal_state):
+            path = directory / 'state.json'
+            state = json.loads(path.read_text())
+            state.pop('cfg_sha', None)
+            path.write_text(json.dumps(state))
+
+    def test_missing_config_cannot_double_the_loan(self):
+        self.pending(2)
+        self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        backups = {config: config.with_suffix('.offline') for config in (self.config, self.normal_config)}
+        for config, backup in backups.items():
+            config.rename(backup)
+        try:
+            self.run_guard()
+        finally:
+            for config, backup in backups.items():
+                backup.rename(config)
+        self.run_guard()
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
+        self.pending(0)
+        self.run_guard()
+        self.assert_limits()
+
+    def test_hash_recovery_on_cool_run_keeps_original_for_next_cut(self):
+        self.pending(2)
+        self.run_guard()
+        self.run_guard(60)
+        for config in (self.config, self.normal_config):
+            config.write_text(config.read_text() + '# token rotation\n')
+        self.pending(0)
+        self.data['legacy_jobs'] = {'projects/151/jobs': [{'tag_list': ['browser']}]}
+        self.clear_hash()
+        self.run_guard(60)
+        self.assertEqual(self.read_limits(self.config)[4], 8)
+        for load in (100, 100, 100, 60, 60, 60):
+            self.run_guard(load)
+        self.assertEqual(self.read_limits(self.config)[4], 8)
+        self.assert_limits(**{'4': 8}, suffix='# token rotation\n')
+
+    def test_hash_recovery_staggered_restore_balances_slots(self):
+        self.seed(orig={'4': 8, '12': 3})
+        self.pending(1)
+        self.run_guard()
+        self.assert_limits(**{'4': 4, '12': 1})
+        for config in (self.config, self.normal_config):
+            config.write_text(config.read_text() + '# token rotation\n')
+        self.pending(0)
+        self.run_guard(60)
+        self.clear_hash()
+        self.run_guard(60)
+        self.assert_limits(**{'12': 3}, suffix='# token rotation\n')
+
+    def test_missing_legacy_donor_target_cannot_lose_original(self):
+        self.pending(1)
+        state = self.run_guard()
+        self.assert_limits(**{'4': 4, '12': 1})
+        if 'mainfix_targets' in state:
+            del state['mainfix_targets']['12']
+            (self.state / 'state.json').write_text(json.dumps(state))
+        self.pending(0)
+        for _ in range(4):
             self.run_guard(60)
-        self.assert_limits(**{'4': 1})
+        self.assert_limits(**{'4': 8})
 
     def test_interrupted_cut_keeps_original_when_config_is_edited(self):
         self.seed(orig={}, **{'4': 8})
@@ -241,7 +339,8 @@ class MainFixTest(unittest.TestCase):
         script = self.instrument(after_replace='        os._exit(97)\n')
         self.run_guard(100, script=script, returncode=97)
         # One changed lane matches the pre-cut config, the other the applied cut.
-        self.config.write_text(self.config_for(self.base | {15: 2}))
+        for config in (self.config, self.normal_config):
+            config.write_text(self.config_for(self.base | {15: 2}))
         state = self.run_guard(100)
         self.assertEqual(state['limits'].get('15'), 4)
         self.assert_limits(**{'15': 2})
@@ -251,12 +350,16 @@ class MainFixTest(unittest.TestCase):
         state = json.loads(path.read_text())
         state['pending_write'] = {'state': state.copy()}
         path.write_text(json.dumps(state))
-        self.config.unlink()
-        self.fixture.write_text(json.dumps(self.data))
-        for _ in range(3):
-            subprocess.run([str(GUARD)], env=dict(self.env, HOST_GUARD_LOAD='100'), timeout=5,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.assertTrue((Path(self.env['HEAVY_DIR']) / 'PAUSE').exists())
+        backups = {config: config.with_suffix('.offline') for config in (self.config, self.normal_config)}
+        for config, backup in backups.items():
+            config.rename(backup)
+        try:
+            for _ in range(3):
+                self.run_guard(100, timeout=5)
+            self.assertTrue((Path(self.env['HEAVY_DIR']) / 'PAUSE').exists())
+        finally:
+            for config, backup in backups.items():
+                backup.rename(config)
 
     def test_syncs_files_and_parent_directories(self):
         trace = self.root / 'syncs'
@@ -322,13 +425,14 @@ subprocess.Popen.wait = stalled_wait
 
     def test_hot_cut_wins_during_outage(self):
         self.pending(2)
-        self.run_guard()
-        self.data['fail'] = 'projects/151/merge_requests'
         self.run_guard(100)
+        self.data['fail'] = 'projects/151/merge_requests'
         self.run_guard(100)
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
         self.run_guard(100)
-        self.assert_limits(**{'19': 1, '15': 2})
+        self.assert_limits(**{'4': 5, '12': 1, '15': 1})
+        self.run_guard(100)
+        self.assert_limits(**{'15': 2})
 
     def test_low_restore_wins_during_outage(self):
         self.pending(2)
@@ -347,10 +451,6 @@ subprocess.Popen.wait = stalled_wait
         self.assert_limits(**{'4': 5, '15': 1, '11': 2})
 
     def test_no_label_restore_matches_origin_main(self):
-        baseline = self.root / 'baseline.sh'
-        baseline.write_bytes(subprocess.check_output(
-            ['git', '-C', str(Path(__file__).resolve().parent), 'show', f'{BASELINE}:scripts/host-guard.sh']))
-        baseline.chmod(0o700)
         self.data['mrs'].clear()
         self.data['legacy_jobs'] = {'projects/151/jobs': [{'tag_list': ['\u202dbrowser\u202c']}]}
         self.data['routes']['19'] = [[151], ['deploy'], False]
@@ -361,7 +461,7 @@ subprocess.Popen.wait = stalled_wait
             self.run_guard(60, script=script)
             return self.config.read_bytes(), (self.state / 'state.json').read_bytes()
 
-        expected = decisions(baseline)
+        expected = decisions(self.baseline_script)
         self.assertEqual(json.loads(expected[1])['limits'], {'4': 8, '15': 5})
         self.assertEqual(decisions(GUARD), expected)
 
@@ -384,10 +484,11 @@ subprocess.Popen.wait = stalled_wait
         self.run_guard()
         self.assert_limits(**{'4': 5, '12': 1, '15': 3})
 
-    def test_hot_without_transfer_skips_discovery(self):
+    def test_hot_run_discovers_pending_jobs_without_a_prior_loan(self):
         self.pending(2)
         self.run_guard(86)
-        self.assertFalse((self.root / 'requests').exists(), 'hot run queried GitLab without a transfer')
+        self.assertIn('state=opened&labels=main-fix', (self.root / 'requests').read_text())
+        self.assert_limits(**{'4': 5, '12': 1, '15': 3})
 
     def test_overall_timeout_covers_token_read(self):
         token = self.root / 'stalled-token'

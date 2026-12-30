@@ -179,14 +179,16 @@ def mainfix_lookup(runner_ids):
                         if bridge['downstream_pipeline'] is not None:
                             pipelines.append(bridge['downstream_pipeline'])
                 ref = None
-        return pending, serving, refs
+        # Zero means an eligible donor. Missing lanes are serving a fix or
+        # have unknown routing, so a cached count cannot let them donate.
+        counts = {i: len(pending.get(i, ())) for i in runner_ids if i in pending or i not in serving}
+        return counts, refs
     except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError):
         # Response bodies and stderr may contain secrets.
-        scope = ', '.join(sorted(previous_mrs | ({ref} if ref else set())))
-        log(f'  main-fix lookup failed at {context} ({scope})')
+        scope = f' ({ref})' if ref else ''
+        log(f'  main-fix lookup failed at {context}{scope}')
         return None
 
-previous_mrs = set(st.get('mainfix_mrs') or ())
 if sys.argv[2:3] == ['--mainfix-lookup']:
     snapshot = mainfix_lookup(set(map(int, sys.argv[3:])))
     pickle.dump((snapshot, out), sys.stdout.buffer)
@@ -261,11 +263,9 @@ def alert(msg):
 
 # --- config.toml limit lines. Each [[runners]] block: its own `id = N` / `limit = N` lines before the first sub-table.
 LIM = re.compile(rb'^(\s*limit\s*=\s*)(\d+)([ \t]*(?:#[^\r\n]*)?\r?\n?)$'); RID = re.compile(rb'^\s*id\s*=\s*(\d+)\s*$')
-def cfg_read(observed=None):
+def cfg_read():
     try: b = open(CFG, 'rb').read()
     except OSError as e: log(f'  cannot read {CFG}: {e}'); return None
-    if observed is not None:
-        observed.update(cfg_limits(b.splitlines(keepends=True)))
     digest = sha(b)
     if st.get('cfg_sha') and digest != st['cfg_sha']:
         log(f'  {CFG} changed by someone else since our last write; not touching it')
@@ -290,7 +290,7 @@ def cfg_limits(lines):
         m = LIM.match(l)
         if m and int(m.group(2)) > 0: lim = (i, int(m.group(2)))
     flush(); return res
-def cfg_write(lines, changes, read_sha, next_state, originals):
+def cfg_write(lines, changes, read_sha, next_state):
     # changes {id: new}; returns True when written. Same-dir temp file, fsync, mode copied, atomic replace.
     if not st['limits']:   # first write of an episode (nothing lowered yet): back up the untouched file
         bak = os.path.join(sd, 'config.toml.bak-' + time.strftime('%Y%m%d-%H%M%S'))
@@ -312,9 +312,13 @@ def cfg_write(lines, changes, read_sha, next_state, originals):
             shutil.copymode(CFG, tmp)
             f.flush()
             os.fsync(f.fileno())
-        if originals.keys() - st['limits'].keys():
-            # Save only restoration ceilings before a new reduction can reach disk.
-            save_state(dict(st, limits=originals | st['limits'], cfg_sha=read_sha))
+        originals = next_state['limits'] | st['limits']
+        if originals != st['limits'] or 'guard_limits' in next_state:
+            # Make the ordinary limits durable before replacing them on disk.
+            prepared = dict(next_state, limits=originals, cfg_sha=read_sha)
+            if 'guard_limits' in next_state:
+                prepared['guard_limits'] = st.get('guard_limits', {}) | next_state['guard_limits']
+            save_state(prepared)
         # gitlab-runner may have rewritten the file since we read it (e.g. token rotation): never clobber that
         if sha(open(CFG, 'rb').read()) != read_sha:
             log(f'  {CFG} changed while we were writing; not replaced'); os.remove(tmp); return False
@@ -329,154 +333,68 @@ def cfg_write(lines, changes, read_sha, next_state, originals):
     next_state.pop('cfg_alerted', None)
     for i, n in changes.items(): log(f'  runner {i} limit {lm[i][1]} -> {n}')
     return True
-# Signed adjustments relative to normal guard limits. A positive entry is a boost;
-# a negative entry is donor debt. The sum is always zero.
 DONORS = list(dict.fromkeys([12, 15, 11, 1, *TARGET, *TARGET_HIGH]))
 PROTECTED = KEEP | {6, 7, 8}
-FAILURE_LIMIT = 3
-
-TRANSFER_KEYS = ('mainfix_transfer', 'mainfix_targets', 'mainfix_mrs', 'mainfix_failures',
-                 'mainfix_boost', 'mainfix_expected')
 
 def guard_limits(lm):
-    return {i: (j, targets.get(i, n)) for i, (j, n) in lm.items()}
+    saved = st.get('guard_limits', {})
+    return {i: (j, saved.get(str(i), n)) for i, (j, n) in lm.items()}
 
-def release_lanes(lanes):
-    # Retire the slots used by local cuts/restores. Return the last donor's
-    # slots first to preserve the original priority among any remaining loans.
-    held = previous.copy()
-    for i in lanes:
-        delta = held.pop(i, 0)
-        peers = reversed(DONORS) if delta > 0 else sorted(held, reverse=True)
-        for j in peers:
-            other = held.get(j, 0)
-            if delta * other >= 0:
-                continue
-            take = min(abs(delta), abs(other)) * (1 if delta > 0 else -1)
-            held[j] += take
-            delta -= take
-            if not held[j]:
-                del held[j]
-    return held
-
-def mainfix_plan(base, orig, snapshot):
-    pending, serving, _ = snapshot
-    adjustments = {}
-    donors = [i for i in DONORS if i in base and i not in PROTECTED and i not in serving]
-    for k, n in sorted(orig.items(), key=lambda row: int(row[0])):
-        i = int(k)
-        if i not in base or i in KEEP: continue
-        cap = 2 if load <= 85 else previous.get(i, 0)
-        wanted = min(len(pending.get(i, ())), cap, n - base[i])
+def mainfix_limits(base, orig, pending):
+    desired = base.copy()
+    donors = [i for i in DONORS if i in base and i not in PROTECTED and pending.get(i) == 0]
+    for i in sorted(pending):
+        if i not in base or i in KEEP or str(i) not in orig:
+            continue
+        wanted = min(pending[i], 2, orig[str(i)] - base[i])
         for donor in donors:
-            take = min(wanted, base[donor] + adjustments.get(donor, 0) - 1)
+            take = min(wanted, desired[donor] - 1)
             if take <= 0: continue
-            adjustments[i] = adjustments.get(i, 0) + take
-            adjustments[donor] = adjustments.get(donor, 0) - take
+            desired[donor] -= take
+            desired[i] += take
             wanted -= take
             if not wanted: break
-    return adjustments
+    return desired
 
-previous, targets, dropped_origs = {}, {}, {}
-failures = st.get('mainfix_failures', 0)
-transfer_dropped = False
-
-def load_transfer():
-    global previous, targets, transfer_dropped
-    if not any(key in st for key in TRANSFER_KEYS): return
-    transfer = st.get('mainfix_transfer') or {}
-    lm = {}
-    recorded = st.get('mainfix_targets') or {}
-    try:
-        if cfg_read(lm) is None or not st.get('cfg_sha') or not transfer or transfer.keys() != recorded.keys():
-            raise ValueError
-        held = {}
-        for k, row in transfer.items():
-            target, ceiling = positive_id(recorded[k]), positive_id(row['orig'])
-            if set(row) == {'orig', 'boost'} and st['limits'].get(k) == ceiling:
-                delta = positive_id(row['boost'])
-                if delta > 2: raise ValueError
-            elif set(row) == {'orig', 'taken'} and target == ceiling:
-                delta = -positive_id(row['taken'])
-            else:
-                raise ValueError
-            if not 1 <= target + delta <= ceiling or lm[int(k)][1] != target + delta:
-                raise ValueError
-            held[int(k)] = delta
-        if sum(held.values()): raise ValueError
-        previous, targets = held, {int(k): n for k, n in recorded.items()}
-        return
-    except (AttributeError, KeyError, TypeError, ValueError):
-        seen = {i: n for i, (_, n) in lm.items()}
-        log(f'  dropping main-fix transfer: recorded={transfer!r}, targets={recorded!r}, observed={seen}')
-    # The normal staggered restore owns the saved originals after an ambiguous transfer.
-    if isinstance(recorded, dict):
-        dropped_origs.update({k: n for k, n in recorded.items() if k.isdecimal() and type(n) is int and n > 0})
-    for key in TRANSFER_KEYS:
-        st.pop(key, None)
-    previous, targets, transfer_dropped = {}, {}, True
-
-def update_limits(b, changes, orig, adjustments, refs, failures):
-    global previous, previous_mrs, targets
+def apply_limits(b, base, orig, desired=None):
     lines = b.splitlines(keepends=True)
     lm = cfg_limits(lines)
-    base = {i: changes.get(i, n) for i, (_, n) in guard_limits(lm).items()}
-    final = {i: n + adjustments.get(i, 0) for i, n in base.items()}
-    writes = {i: n for i, n in final.items() if n != lm[i][1]}
-    ceilings = orig | {str(i): base[i] for i, delta in adjustments.items() if delta < 0}
-    for i in writes.keys() | adjustments.keys():
-        n, ceiling = final[i], ceilings.get(str(i), base[i])
-        if type(n) is not int or type(ceiling) is not int or not 1 <= n <= ceiling:
-            log(f'  runner #{i}: invalid resulting limit {n} (allowed 1..{ceiling}); not writing')
-            return False
-
     next_state = dict(st, limits=orig)
-    for key in TRANSFER_KEYS:
-        next_state.pop(key, None)
-    if adjustments:
-        next_state['mainfix_transfer'] = {
-            str(i): dict(orig=ceilings[str(i)], **({'boost': delta} if delta > 0 else {'taken': -delta}))
-            for i, delta in adjustments.items()
-        }
-        next_state['mainfix_targets'] = {str(i): base[i] for i in adjustments}
-        next_state['mainfix_mrs'] = sorted(refs)
-        if failures:
-            next_state['mainfix_failures'] = failures
-    if writes and not cfg_write(lines, writes, sha(b), next_state, ceilings):
-        if previous:
-            load_transfer()
+    if desired is None or desired == base:
+        desired = base
+        next_state.pop('guard_limits', None)
+    else:
+        # Keep the normal cut levels and uncut limits while the file shows
+        # loan-adjusted limits. These are inputs to the next run, never debts.
+        next_state['guard_limits'] = {str(i): n for i, n in base.items() if desired[i] != n}
+    writes = {i: n for i, n in desired.items() if n != lm[i][1]}
+    if any(type(n) is not int or n < 1 for n in writes.values()):
+        log('  invalid runner limit; not writing config')
         return False
-    if not orig and not adjustments: next_state.pop('cfg_sha', None)
-    scope = ', '.join(sorted(refs | previous_mrs))
-    for i in sorted(previous.keys() | adjustments.keys()):
-        old, new = previous.get(i, 0), adjustments.get(i, 0)
-        if old != new or i in writes:
-            log(f'  main-fix {scope}: runner #{i} adjustment {old:+d} -> {new:+d}; limit {lm[i][1]} -> {final[i]}')
+    if writes and not cfg_write(lines, writes, sha(b), next_state):
+        return False
+    if not orig and 'guard_limits' not in next_state:
+        next_state.pop('cfg_sha', None)
     st.clear()
     st.update(next_state)
-    previous, previous_mrs = adjustments, (refs if adjustments else set())
-    targets = {i: base[i] for i in adjustments}
     if writes: save_state(st)
     return True
 
 def set_limits(m):
     b = cfg_read()
     if b is None: return []
-    actual = cfg_limits(b.splitlines(keepends=True))
-    lm = guard_limits(actual)
+    lm = guard_limits(cfg_limits(b.splitlines(keepends=True)))
     ch = {}
     for i, t in m.items():
         if i in KEEP: continue
         if i not in lm: log(f'  runner {i}: no [[runners]] block with id = {i} and a limit line; skipped'); continue
         if max(1, t) < lm[i][1]: ch[i] = max(1, t)
-    release = dict.fromkeys(ch)
-    if load > 85:
-        release.update(dict.fromkeys(i for i, t in m.items() if previous.get(i, 0) > 0 and actual[i][1] > max(1, t) and i not in KEEP))
-    if not release: return []
+    if not ch: return []
     orig = dict(st['limits'])
-    for i in ch: orig.setdefault(str(i), dropped_origs.get(str(i), lm[i][1]))
-    if not update_limits(b, ch, orig, release_lanes(release), previous_mrs, failures): return []
-    return [(i, actual[i][1], ch.get(i, lm[i][1])) for i in release]
+    for i in ch: orig.setdefault(str(i), lm[i][1])
+    base = {i: ch.get(i, n) for i, (_, n) in lm.items()}
+    if not apply_limits(b, base, orig): return []
+    return [(i, lm[i][1], n) for i, n in ch.items()]
 
 def restore_priority(lm):
     order = list(reversed(st['limits']))
@@ -544,7 +462,8 @@ def restore_one():
         changes = {}
     else:
         changes = {i: old}
-    if not update_limits(b, changes, orig, release_lanes([i]), previous_mrs, failures): return None
+    base = {i: changes.get(i, n) for i, (_, n) in lm.items()}
+    if not apply_limits(b, base, orig): return None
     return f'{i}->{old}'
 
 if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
@@ -564,8 +483,6 @@ if st['hi'] >= 2 or st['disk_low']:
             alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); runner limits untouched unless load stays high. Nothing killed')
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
-load_transfer()
-
 if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
     # stage 2: lower heavy lane limits (no runner is paused; every lane keeps >= 1 slot). 4th high run: more lanes.
     m = dict(TARGET)
@@ -598,29 +515,40 @@ elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or s
         except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
         was = st['heavy_paused']; st['heavy_paused'] = False
     if done or was: alert(f'load {load} < {LOW:g} twice: restored {done}; ' + (f'still lowered {st["limits"]}, paused {st["paused"]}' if st['paused'] or st['limits'] else 'all runner limits and heavy slots restored'))
-# Persist local transitions before starting a separately bounded lookup.
-if not transfer_dropped and (previous or (st['limits'] and load <= 85)):
+# Normal cuts and restores finish before the bounded lookup.
+if st['limits'] or st.get('guard_limits') or st.get('mainfix_pending'):
     b = cfg_read()
-    if b is None:
-        load_transfer()
-    else:
-        managed = set(DONORS) | {int(k) for k in st['limits']}
+    if b is not None:
         lm = cfg_limits(b.splitlines(keepends=True))
-        save_state(st)
-        snapshot = discover((managed & lm.keys()) - KEEP)
-        if previous and cfg_read() != b:
-            load_transfer()
-        elif snapshot is None and previous:
-            if failures + 1 >= FAILURE_LIMIT:
-                log(f'  main-fix lookup failed {failures + 1} runs; returning borrowed slots')
-                update_limits(b, {}, st['limits'], {}, set(), 0)
-            else:
-                st['mainfix_failures'] = failures + 1
-        elif snapshot and (previous or snapshot[0]):
-            base = {i: n for i, (_, n) in guard_limits(lm).items()}
-            update_limits(b, {}, st['limits'], mainfix_plan(base, st['limits'], snapshot), snapshot[2], 0)
-for k, n in dropped_origs.items():
-    st['limits'].setdefault(k, n)
+        managed = set(DONORS) | {int(k) for k in st['limits']}
+        if st['limits']:
+            save_state(st)
+            snapshot = discover((managed & lm.keys()) - KEEP)
+        else:
+            snapshot = {}, set()
+        if snapshot is None:
+            failures = st.get('mainfix_failures', 0) + 1
+            pending = {int(i): n for i, n in st.get('mainfix_pending', {}).items()} if failures < 3 else {}
+            refs = set()
+            if failures == 3 and st.get('mainfix_pending'):
+                log('  main-fix lookup failed 3 runs; returning borrowed slots')
+        else:
+            pending, refs = snapshot
+            failures = 0
+        if any(pending.values()):
+            st['mainfix_pending'] = pending
+        else:
+            st.pop('mainfix_pending', None)
+        if failures and 'mainfix_pending' in st:
+            st['mainfix_failures'] = failures
+        else:
+            st.pop('mainfix_failures', None)
+        base = {i: n for i, (_, n) in guard_limits(lm).items()}
+        desired = mainfix_limits(base, st['limits'], pending)
+        if desired != base and any(n != lm[i][1] for i, n in desired.items()):
+            log(f'  main-fix {", ".join(sorted(refs))}: funded slots {sum(desired[i] - base[i] for i in base if desired[i] > base[i])}')
+        if desired != base or st.get('guard_limits'):
+            apply_limits(b, base, st['limits'], desired)
 if load > HIGH or st['disk_low']:
     od = old_dev()
     log(f'  dev servers >24h (report only): ' + (', '.join(f'pid={p["pid"]}/{p["age"]//86400}d/{p["cpu"]:.0f}%/{p["cwd"]}' for p in od[:10]) or 'none'))
