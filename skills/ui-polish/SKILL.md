@@ -1,6 +1,6 @@
 ---
 name: ui-polish
-description: Visual and interaction craft for Vue 3 / Vuetify, Flutter, and Android system notifications. Use before building a screen or changing its layout to match sibling screens, components, tokens, and platform-owned surfaces; design clear action feedback, loading, success, and error states; and inspect phone, tablet, desktop, and RTL results. Also use when reviewing UI that looks generic or unfinished, or when presenting plain data as text or tables that could communicate better visually. Motion belongs to `animate`; app-wide visual identity belongs to `design`.
+description: Visual and interaction craft for Vue 3 / Vuetify, Flutter, and Android system notifications. Use before building a screen or changing its layout to match sibling screens, components, tokens, and platform-owned surfaces; design clear action feedback, loading, success, and error states; and inspect phone, tablet, desktop, and RTL results. Also use, even when the layout stays the same, before adding or changing a form, its validation or submit button, or a table or list's search, filter, sort, paging or loading, and when a page freezes, lags or shows rows late. Also use when reviewing UI that looks generic or unfinished, or when presenting plain data as text or tables that could communicate better visually. Motion belongs to `animate`; app-wide visual identity belongs to `design`.
 ---
 
 # Design Engineering
