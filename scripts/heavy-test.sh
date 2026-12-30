@@ -247,6 +247,40 @@ fifo_stopped_admission() {
   echo "fifo-stopped-admission (SIGSTOP immediately before slot flock): PASS"
 }
 
+fifo_pause_before_ack() {
+  local waiter log="$dir/pause-before-ack.out"
+  local -a ticket
+  queue_fixture pause-before-ack
+  # Hold the ack until PAUSE has been created after the reservation arrives.
+  cat > "$dir/delay-ack" <<'SH'
+read() {
+  builtin read "$@" || return "$?"
+  if [[ ${2:-} == acquired && ! -e "$HEAVY_DIR/pause-injected" ]]; then
+    : > "$HEAVY_DIR/PAUSE"
+    : > "$HEAVY_DIR/pause-injected"
+  fi
+}
+SH
+  BASH_ENV="$dir/delay-ack" setsid "$heavy_bin" bash -c 'echo "payload started"' \
+    7>&- >"$log" 2>&1 &
+  waiter=$!
+  run_groups+=("$waiter")
+  await_output 'queued 1 of 1 waiting' "$log"
+  ticket=("$HEAVY_DIR"/queue-batch.lock.ticket.*."$waiter".*)
+  flock -u 7
+  await_output 'host busy|^payload started$' "$log"
+  [ -e "$HEAVY_DIR/PAUSE" ] || fail "PAUSE was not injected before ack"
+  if grep -q '^payload started$' "$log"; then fail "payload started while PAUSE was set"; fi
+  [ -d "${ticket[0]}" ] || fail "PAUSE removed the original ticket"
+  flock -n 7 || fail "PAUSE left the reservation locked"
+  exec 7>&-
+  rm "$HEAVY_DIR/PAUSE"
+  await_output '^payload started$' "$log"
+  wait "$waiter" || fail "waiter failed after PAUSE was removed"
+  run_groups=()
+  echo "fifo-pause-before-ack: PASS"
+}
+
 fifo_concurrent_admission() {
   local i entry number seq
   local -a ticket_order=() waiters=() expected=()
@@ -487,6 +521,7 @@ case "${1:-}" in
   fifo-order) fifo_order; exit ;;
   fifo-stopped-registration) fifo_stopped_registration; exit ;;
   fifo-stopped-admission) fifo_stopped_admission; exit ;;
+  fifo-pause-before-ack) fifo_pause_before_ack; exit ;;
   fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
   paused-legacy-cancel) paused_legacy_cancel; exit ;;
   fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
@@ -732,6 +767,7 @@ export PATH="$original_path"
 fifo_stopped_admission
 rm "$dir/order"
 export PATH="$original_path"
+fifo_pause_before_ack
 fifo_concurrent_admission
 export PATH="$original_path"
 paused_legacy_cancel

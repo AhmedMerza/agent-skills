@@ -130,6 +130,8 @@ if [[ ${1:-} == --queue-transaction ]]; then
       while [ "$SECONDS" -lt "$deadline" ] && ticket_runnable "$ticket"; do
         if read -r -t 0.05 ack; then
           [ "$ack" = ack ] || exit 75
+          if [[ -n "$pause_file" && -e "$pause_file" ]]; then exit 75; fi
+          # The accepted ack admits the waiter. A stop here holds the slot like a running payload.
           rmdir -- "$ticket" || exit 1
           trap - EXIT
           exit 0
