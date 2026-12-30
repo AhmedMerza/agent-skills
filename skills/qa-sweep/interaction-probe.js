@@ -10,7 +10,7 @@
     if (run) run.off()
     const root = document.querySelector(region)
     if (!root) throw new Error(`no element for ${region}`)
-    const r = run = { match, t0: performance.now(), tasks: [], responses: [], inputs: [], paints: [] }
+    const r = run = { match, t0: performance.now(), pending: 0, tasks: [], responses: [], inputs: [], paints: [] }
     const po = new PerformanceObserver(l => l.getEntries().forEach(e => {
       if (e.entryType === 'longtask') r.tasks.push(e)
       else if (['fetch', 'xmlhttprequest'].includes(e.initiatorType) && e.name.includes(match)) r.responses.push(e.responseEnd)
@@ -26,7 +26,23 @@
     const onInput = e => r.inputs.push(e.timeStamp)
     const kinds = ['keydown', 'pointerdown', 'input']
     kinds.forEach(k => addEventListener(k, onInput, true))
-    r.off = () => { po.disconnect(); mo.disconnect(); kinds.forEach(k => removeEventListener(k, onInput, true)) }
+    // Requests still on their way, so a skeleton is never taken for the rows
+    const { fetch: send } = window
+    const xhrSend = XMLHttpRequest.prototype.send
+    window.fetch = (...a) => {
+      const answer = send.apply(window, a)
+      if (!String(a[0]?.url ?? a[0]).includes(match)) return answer
+      r.pending++
+      const done = () => { r.pending-- }
+      answer.then(done, done)
+      return answer
+    }
+    XMLHttpRequest.prototype.send = function (...a) {
+      r.pending++
+      this.addEventListener('loadend', () => { r.pending-- }, { once: true })
+      return xhrSend.apply(this, a)
+    }
+    r.off = () => { window.fetch = send; XMLHttpRequest.prototype.send = xhrSend; po.disconnect(); mo.disconnect(); kinds.forEach(k => removeEventListener(k, onInput, true)) }
     return 'recording'
   }
 
@@ -36,7 +52,7 @@
     const r = run
     if (!r) throw new Error('call __ia.start first')
     const began = performance.now()
-    const arrived = () => r.responses.length
+    const arrived = () => r.pending ? false : r.responses.length
       ? r.paints.some(t => t >= Math.max(...r.responses))
       : !r.match && r.paints.length > 0
     const last = () => Math.max(began, ...r.paints, ...r.responses, ...r.tasks.map(t => t.startTime + t.duration))

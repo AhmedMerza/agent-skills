@@ -13,9 +13,10 @@ const busy = ms => { const end = performance.now() + ms; while (performance.now(
 const pause = () => new Promise(r => setTimeout(r))
 const draw = () => { rows.innerHTML = '<tr><td>row</td></tr>'.repeat(20) }
 search.oninput = async () => {
-  await (await fetch('interaction-selftest.html?rows')).text()
+  if (mode === 'skeleton') rows.innerHTML = '<tr><td>loading</td></tr>'
+  await (await fetch('interaction-selftest.html?rows' + (mode === 'skeleton' ? '&wait' : ''))).text()
   if (mode === 'freeze') busy(900)                                            // one long task
-  if (mode === 'slow') for (let i = 0; i < 50; i++) { busy(30); await pause() } // no long task, still late
+  if (mode === 'slow' || mode === 'skeleton') for (let i = 0; i < 50; i++) { busy(30); await pause() } // no long task, still late
   draw()
 }
 document.forms[0].onsubmit = e => {
