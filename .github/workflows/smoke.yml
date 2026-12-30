@@ -41,3 +41,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test the heavy queue
         run: bash scripts/heavy-test.sh
+
+  host-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test staged runner limits and main-fix transfers
+        run: |
+          bash scripts/host-guard-test.sh
+          python3 scripts/host-guard-mainfix-test.py -v

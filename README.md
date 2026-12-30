@@ -86,6 +86,10 @@ The pipeline above is documentation, so it does not by itself make an agent choo
 
 `scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, pauses new heavy slots when 5-min load stays above 100, then lowers the `limit` of the heavy runner lanes in `~/.gitlab-runner/config.toml` (never below 1, never pauses a runner; hash-guarded, backed up) and restores them one per run below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
 
+When a runner is cut, the guard checks open GitLab MRs labeled `main-fix` in projects discovered from the managed runners' routing. It checks their head and downstream pipelines, matching pending jobs by project and runner tags. A cut runner can borrow up to two slots, one per pending job and within its original limit. Donors are #12, followed by #15 and #11 if they are in `HOST_GUARD_LIMITS`, then #1, then the remaining lanes in `HOST_GUARD_LIMITS` order. Donors keep at least one slot. Runners #6–#8, `HOST_GUARD_KEEP` lanes, and runners serving the main-fix work cannot donate. The transfer adds zero net slots, shrinks as the queue drains, and cannot grow above load5 85.
+
+Use the existing `GITLAB_HOST` and `glab` authentication in cron. If a token file is needed, add `HOST_GUARD_TOKEN_FILE=/absolute/path/to/gitlab-read-token` to the guard's cron environment. Keep the file mode 0600 and give the token read access to runner details and the routed projects, MRs, pipelines and jobs. Existing GitLab token environment variables take precedence over the file. An unsuccessful lookup is logged and leaves the current transfer in place until a successful lookup.
+
 ## Commands
 
 Claude Code slash commands (all of them are also skills in `skills/`; Kimi runs them as `/skill:<name>`).
