@@ -31,8 +31,8 @@ run_detached() {
 
 fail() { echo "$*" >&2; exit 1; }
 await_output() {
-  local pattern=$1 file=$2
-  for _ in $(seq 1 60); do
+  local pattern=$1 file=$2 attempts=${3:-60} attempt
+  for ((attempt = 0; attempt < attempts; attempt++)); do
     grep -Eq "$pattern" "$file" 2>/dev/null && return
     sleep 0.1
   done
@@ -110,7 +110,7 @@ fifo_order() {
     await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/waiter-$i"
   done
   flock -u 7
-  await_output '^20$' "$dir/order"
+  await_output '^20$' "$dir/order" 150
   for i in "${run_groups[@]}"; do
     wait "$i" || fail "waiter $i failed"
   done

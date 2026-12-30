@@ -57,22 +57,35 @@ ticket_runnable() {
   fi
 }
 
-# Remember a live predecessor so a full lane costs one cheap check per
-# follower poll. Revisit the list when that predecessor leaves or stops.
+# A follower watches its predecessor's ticket every poll and checks its
+# process state on a two-second timer. Ticket removal wakes followers on
+# the next poll, and a stopped predecessor is skipped on the next check.
 queue_has_predecessor() {
-  local entry
-  if [ -n "${ahead:-}" ] && ticket_runnable "$ahead"; then return 0; fi
-  ahead=
-  for entry in "$ticket_prefix"*; do
-    # Skip later tickets without opening their proc files.
-    ticket_number=${entry#"$ticket_prefix"}
-    ticket_number=${ticket_number%%.*}
-    if [[ "$ticket_number" =~ ^[1-9][0-9]*$ ]] && ((ticket_number < sequence)) &&
-       ticket_runnable "$entry"; then
-      ahead=$entry
+  local entry earlier_exists=0
+  if [ "${no_earlier_tickets:-0}" -eq 1 ]; then return 1; fi
+  if [[ -n "${ahead:-}" && -d "$ahead" ]]; then
+    if [ "$SECONDS" -lt "$ahead_recheck" ]; then return 0; fi
+    if ticket_runnable "$ahead"; then
+      ahead_recheck=$((SECONDS + 2))
       return 0
     fi
+  fi
+  ahead=
+  for entry in "$ticket_prefix"*; do
+    ticket_number=${entry#"$ticket_prefix"}
+    ticket_number=${ticket_number%%.*}
+    if [[ "$ticket_number" =~ ^[1-9][0-9]*$ ]] && ((ticket_number < sequence)); then
+      if ticket_runnable "$entry"; then
+        ahead=$entry
+        ahead_recheck=$((SECONDS + 2))
+        return 0
+      fi
+      if [ -d "$entry" ]; then earlier_exists=1; fi
+    fi
   done
+  # All earlier tickets were published before ours, so once their directories
+  # are gone, no older ticket can appear again.
+  if [ "$earlier_exists" -eq 0 ]; then no_earlier_tickets=1; fi
   return 1
 }
 
@@ -101,8 +114,8 @@ if [[ ${1:-} == --queue-transaction ]]; then
     exit
   fi
 
-  ticket=$1 sequence=$2 pause_file=$3
-  shift 3
+  ticket=$1 sequence=$2 pause_file=$3 no_earlier_tickets=$4
+  shift 4
   ticket_runnable "$ticket" && ! queue_has_predecessor || exit 75
   if [[ -n "$pause_file" && -e "$pause_file" ]]; then exit 75; fi
   slot=0
@@ -432,10 +445,18 @@ if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SL
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-3}"; fi
 if [ "$HEAVY_OWNER" = 1 ]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
 poll="${HEAVY_POLL:-1}"
+numeric_poll=0
+busy_poll=$poll
+if [[ $poll =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+  numeric_poll=1
+  # Under contention, bound the retry rate even if HEAVY_POLL is shorter.
+  # The first attempt of a new head still runs as soon as it sees its turn.
+  if [ "$lane" != owner ] && [[ $poll =~ ^0*([.]([0-4][0-9]*)?)?$ ]]; then busy_poll=0.5; fi
+fi
 queue_sleep() {
   # Read from an empty pipe with both ends open. This sleeps without forking
   # on every poll and, like wait on an async child, responds to TERM traps.
-  if [[ $1 =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+  if [ "$numeric_poll" -eq 1 ]; then
     if [ -z "${poll_fd:-}" ]; then exec {poll_fd}<> <(:) || exit 1; fi
     read -r -t "$1" -u "$poll_fd" || true
   else
@@ -504,11 +525,14 @@ queue_status() {
 
 head_said=0
 paused_said=0
+no_earlier_tickets=0
 next_report=$SECONDS
 pause_file="$dir/PAUSE"
 if [ "$lane" = owner ]; then pause_file=; fi
 while :; do
+  delay=$busy_poll
   if [[ -n "$pause_file" && -e "$pause_file" ]]; then
+    delay=$poll
     if [ "$paused_said" -eq 0 ]; then
       echo "[heavy] host busy: waiting (host-guard pause)" >&2
       paused_said=1
@@ -525,7 +549,8 @@ while :; do
       slot_fds+=("$fd")
     done
     status=0
-    acquired=$(queue_transaction admit "$ticket" "$sequence" "$pause_file" "${slot_fds[@]}") || status=$?
+    acquired=$(queue_transaction admit "$ticket" "$sequence" "$pause_file" \
+      "$no_earlier_tickets" "${slot_fds[@]}") || status=$?
     if [ "$status" -eq 0 ]; then
       fd=${slot_fds[acquired - 1]}
       exec 9>&"$fd"
@@ -541,7 +566,7 @@ while :; do
     queue_status
     next_report=$((SECONDS + progress))
   fi
-  queue_sleep "$poll"
+  queue_sleep "$delay"
 done
 
 if [ -n "${poll_fd:-}" ]; then exec {poll_fd}>&-; fi
