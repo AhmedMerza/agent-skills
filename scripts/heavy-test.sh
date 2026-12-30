@@ -167,6 +167,13 @@ instrument_flock() {
 if [[ $1 == -x && -n ${PROBE_MUTEX:-} ]]; then
   touch "$PROBE_MUTEX"
 fi
+if [[ $1 == -n && -n ${STOP_BEFORE_SLOT_LOCK:-} &&
+      -s "$STOP_BEFORE_SLOT_LOCK" && ! -e "$STOP_BEFORE_SLOT_LOCK.stopped" ]]; then
+  read -r target < "$STOP_BEFORE_SLOT_LOCK"
+  kill -STOP -- "-$target" || exit 1
+  until [[ $(ps -o stat= -p "$target") == T* ]]; do sleep 0.01; done
+  touch "$STOP_BEFORE_SLOT_LOCK.stopped"
+fi
 "$REAL_FLOCK" "$@" || exit "$?"
 if [[ $1 == -x && -n ${STOP_WAITER:-} && ! -e "$STOP_WAITER.stopped" ]]; then
   read -r target < "$STOP_WAITER"
@@ -203,6 +210,41 @@ fifo_stopped_registration() {
   run_groups=()
   exec 7>&-
   echo "fifo-stopped-registration: PASS"
+}
+
+fifo_stopped_admission() {
+  local first second third
+  local -a first_ticket
+  queue_fixture stopped-admission
+  touch "$HEAVY_DIR/PAUSE"
+  instrument_flock
+  STOP_BEFORE_SLOT_LOCK="$dir/stop-before-slot" enqueue 1; first=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+  first_ticket=("$HEAVY_DIR"/queue-batch.lock.ticket.*."$first".*)
+  printf '%s\n' "$first" > "$dir/stop-before-slot"
+  enqueue 2; second=$waiter
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+  flock -u 7
+  rm "$HEAVY_DIR/PAUSE"
+  timeout 5 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/stop-before-slot.stopped" ||
+    fail "the first waiter was not stopped immediately before the slot flock"
+  await_output '^2$' "$dir/order"
+  [[ $(ps -o stat= -p "$first") == T* ]] || fail "the second payload ran only after the first waiter resumed"
+  [ -d "${first_ticket[0]}" ] || fail "the stopped waiter lost its original ticket"
+
+  touch "$HEAVY_DIR/PAUSE"
+  enqueue 3; third=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-3"
+  kill -CONT -- "-$first"
+  timeout 3 bash -c 'while [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "$first" ||
+    fail "the first waiter did not resume"
+  rm "$HEAVY_DIR/PAUSE"
+  await_output '^3$' "$dir/order"
+  wait "$first" && wait "$second" && wait "$third" || fail "an admission waiter failed"
+  run_groups=()
+  exec 7>&-
+  [ "$(cat "$dir/order")" = $'2\n1\n3' ] || fail "the resumed waiter did not reclaim its original position"
+  echo "fifo-stopped-admission (SIGSTOP immediately before slot flock): PASS"
 }
 
 fifo_concurrent_admission() {
@@ -444,6 +486,7 @@ export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
   fifo-order) fifo_order; exit ;;
   fifo-stopped-registration) fifo_stopped_registration; exit ;;
+  fifo-stopped-admission) fifo_stopped_admission; exit ;;
   fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
   paused-legacy-cancel) paused_legacy_cancel; exit ;;
   fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
@@ -684,6 +727,10 @@ fifo_killed_waiter
 original_path=$PATH
 rm "$dir/order"
 fifo_stopped_registration
+rm "$dir/order"
+export PATH="$original_path"
+fifo_stopped_admission
+rm "$dir/order"
 export PATH="$original_path"
 fifo_concurrent_admission
 export PATH="$original_path"

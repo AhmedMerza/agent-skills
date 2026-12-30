@@ -50,9 +50,9 @@ ticket_runnable() {
   [ -d "$entry" ] || return 1
   if [[ "$ticket_number" =~ ^[1-9][0-9]*$ && "$pid" =~ ^[1-9][0-9]*$ && "$boot" == "$boot_id" ]] &&
      read_proc_stat "$pid" && [[ "${proc_fields[19]}" == "$start" ]]; then
-    [[ "${proc_fields[0]}" != [Tt] ]]
+    [[ "${proc_fields[0]}" != [Tt] && ! -d "$entry/unacknowledged" ]]
   else
-    rmdir -- "$entry" 2>/dev/null || true
+    rmdir -- "$entry/unacknowledged" "$entry" 2>/dev/null || true
     return 1
   fi
 }
@@ -122,10 +122,27 @@ if [[ ${1:-} == --queue-transaction ]]; then
   for fd; do
     ((slot += 1))
     if flock -n "$fd"; then
-      rmdir -- "$ticket" || exit 1
-      exec 8>&-
-      printf '%s\n' "$slot"
-      exit
+      # The waiter still has this open description. Closing our copy is
+      # insufficient on rejection, so explicitly unlock until it acks.
+      trap 'flock -u "$fd"' EXIT
+      printf '%s\n' "$slot" || exit 75
+      deadline=$((SECONDS + 2))
+      while [ "$SECONDS" -lt "$deadline" ] && ticket_runnable "$ticket"; do
+        if read -r -t 0.05 ack; then
+          [ "$ack" = ack ] || exit 75
+          rmdir -- "$ticket" || exit 1
+          trap - EXIT
+          exit 0
+        elif [ "$?" -le 128 ]; then
+          exit 75
+        fi
+      done
+      # A live waiter can also miss the deadline without entering T/t.
+      # Skip it until it returns from this attempt and clears the marker.
+      if [ "$SECONDS" -ge "$deadline" ] && ticket_runnable "$ticket"; then
+        mkdir -- "$ticket/unacknowledged" || exit 1
+      fi
+      exit 75
     fi
   done
   exit 75
@@ -473,7 +490,7 @@ read_proc_stat "$$" || exit 1
 start_time=${proc_fields[19]}
 
 queue_transaction() {
-  setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-transaction "$queue_lock" "$boot_id" "$@"
+  exec setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-transaction "$queue_lock" "$boot_id" "$@"
 }
 while :; do
   status=0
@@ -542,20 +559,31 @@ while :; do
       echo "[heavy] head of queue ($lane) $(date +%T): ${args[*]}" >&2
       head_said=1
     fi
-    # Open the slots in the waiter. Any flock acquired by the helper then
-    # survives helper exit, since the waiter still has that open description.
+    # Share open descriptions so the helper can hand off a lock without
+    # releasing it between acknowledgement and the payload.
     for ((s = 1; s <= n; s++)); do
       exec {fd}>>"$dir/$pre$s" || exit 1
       slot_fds+=("$fd")
     done
     status=0
-    acquired=$(queue_transaction admit "$ticket" "$sequence" "$pause_file" \
-      "$no_earlier_tickets" "${slot_fds[@]}") || status=$?
+    coproc admission {
+      queue_transaction admit "$ticket" "$sequence" "$pause_file" \
+        "$no_earlier_tickets" "${slot_fds[@]}"
+    }
+    admission_pid=$!
+    # The helper may already have exited (no slot). Keep SIGPIPE from a
+    # reservation that expires before the ack confined to the writer.
+    {
+      read -r acquired && (printf 'ack\n') >&6
+    } 2>/dev/null <&"${admission[0]:--}" 6>&"${admission[1]:--}" || true
+    wait "$admission_pid" || status=$?
     if [ "$status" -eq 0 ]; then
       fd=${slot_fds[acquired - 1]}
       exec 9>&"$fd"
     elif [ "$status" -ne 75 ]; then
       exit 1
+    elif [ -d "$ticket/unacknowledged" ]; then
+      rmdir -- "$ticket/unacknowledged" || exit 1
     fi
     for fd in "${slot_fds[@]}"; do exec {fd}>&-; done
     slot_fds=()
