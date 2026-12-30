@@ -49,7 +49,36 @@ Flutter draws no focus ring by default on most custom widgets — you opt in exp
 
 **Placeholders aren't labels**—they disappear on input. Always use visible `<label>` elements. **Validate on blur**, not on every keystroke (exception: password strength). Place errors **below** fields with `aria-describedby`.
 
+### Forms that say what is wrong
+
+Nobody should have to guess which fields are needed, or click a button and see nothing happen.
+
+1. **Required is visible before typing.** Mark required fields (`*`, explained once at the top of the
+   form). When nearly all are required, mark the few "(optional)" ones instead. A field that becomes
+   required because of another choice gets its mark at that moment.
+2. **The submit button stays clickable while the form is incomplete.** Never
+   `:disabled="!isFormValid"`: a grey button cannot say what is missing. Disable it only while the
+   request is running, or when there is truly nothing to do ("No changes").
+3. **Clicking it with errors:** show every error at once under its field, then scroll to the first
+   wrong field and focus it, clear of sticky headers and the phone keyboard. If it sits in a closed
+   tab, step or section, open that first. An uploader, map or custom picker takes focus too, on its
+   main control.
+4. **Say what is left beside the button:** "2 fields left". Clicking it goes to the first one.
+   Announce it politely (`aria-live="polite"`).
+5. **Server errors take the same path:** under their fields, first one focused. An error that
+   belongs to no visible field shows in words beside the button, never only in a toast or the console.
+6. **An error clears as soon as its field is right.** Typed values survive every failure.
+
+Put steps 3–5 in one shared helper per app; look for an existing one first.
+
 ### Vuetify Form Patterns
+
+- On submit: `const { valid, errors } = await form.value.validate()`. If not valid, `await nextTick()`,
+  then find the first `.v-input--error` in the form, `scrollIntoView({ block: 'center' })` and focus
+  its input with `preventScroll: true`. Use the DOM order, not the order of `errors`.
+- A field inside an unmounted `v-window-item`, `v-expansion-panel` or `v-if` is not validated at all:
+  keep it mounted (`eager`) or validate its data, then open its panel.
+- Inertia: do the same in `onError`, after the errors have rendered.
 
 - `v-text-field` has built-in label, error messages, and validation via `:rules`
 - Use `v-form` with `ref` for programmatic validation
@@ -57,6 +86,11 @@ Flutter draws no focus ring by default on most custom widgets — you opt in exp
 - Use `persistent-hint` for format guidance that doesn't disappear
 
 ### Flutter Form Patterns
+
+- On submit: `formKey.currentState!.validateGranularly()` returns the wrong fields. Pick the topmost
+  one, `Scrollable.ensureVisible(field.context, alignment: 0.3)`, then `requestFocus()` on its
+  `FocusNode`. A lazy `ListView` does not build off-screen fields, so they are not validated: use a
+  `SingleChildScrollView` + `Column` for forms.
 
 - `TextFormField` + `InputDecoration(labelText:, errorText:)` for built-in label/error display
 - Wrap fields in a `Form` with a `GlobalKey<FormState>` for programmatic validation (`formKey.currentState!.validate()`)
@@ -114,6 +148,39 @@ loading
 ```
 
 Flutter has no built-in skeleton widget — build one with a pulsing `AnimatedOpacity`/gradient shimmer, or swap subtrees like above.
+
+## Never freeze the page
+
+Search, filter, sort, paging and refresh leave the rest of the page usable: the user can keep typing,
+scroll, open the menu or leave. No full-page overlay, and no disabled search box, while a list loads.
+
+**A fast server does not mean a fast screen.** The common cause is the browser drawing every row in
+one go after the answer has already arrived. A spinner or skeleton does not fix that; it freezes too.
+*(An admin table of 100 rows locked the page for 0.7–1.2 s per sort or page change, and users waited
+2–3 s for rows on a quick server. Drawing the visible rows first cut the worst freeze on its busiest
+page from 918 to 136 ms.)*
+
+**Limits, with 100+ real rows:** no freeze over **200 ms**, and first usable rows within **300 ms** of
+the server's answer. Measure both with `qa-sweep`'s `interaction-probe.js`; never judge by feel.
+
+- **Reuse the app's shared table** if it already does this. If it does not, fix the shared table, not
+  the one page.
+- **Draw what fits the screen first,** then add the rest in short steps (~20 ms), yielding between
+  them. Remove old rows in steps too: unmounting 100 rows is as slow as drawing them. Very long lists:
+  virtual scrolling (`v-data-table-virtual`; Flutter `ListView.builder`, never
+  `ListView(children: [...])` for a long list).
+- **Keep rows cheap.** Menus, tooltips and dialogs mount on first hover, focus or click, not one per
+  row. Format and translate fixed words once, not per cell. No deep watchers over all rows. One
+  changed row or checkbox must not redraw the others (`v-memo`).
+- **Typing stays local.** The box shows each letter at once; the request waits ~300 ms after the last
+  one. Filtering in the browser over many rows is debounced too, and heavy parsing goes to a worker
+  (Flutter: `compute`).
+- **The newest search wins.** Cancel or ignore the older request, so a slow old answer never replaces
+  newer rows, clears the newer loading state, or overwrites what the user is typing.
+- **Hold the size.** The table keeps its height and column widths while loading, so nothing jumps.
+
+**Find the cause before fixing:** compare the server's response time with the time rows appear. If the
+gap is on the browser's side, record a performance profile and fix the longest task in it.
 
 ## Overlay Positioning
 

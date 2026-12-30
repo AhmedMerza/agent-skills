@@ -65,6 +65,8 @@ Per page: does it render, and then —
 
 - **Interactive elements** — click the buttons, links and menu items. Does each do what its label says, or nothing at all?
 - **Forms** — submit empty, submit invalid, submit a valid edge case. Check the error is *shown to the user*, not just logged. Confirm the success path actually persists.
+- **Form errors lead to the field** — required fields are marked before typing, and submit is clickable on an empty form. Click it, then run `__ia.form('<form>')` (below): the first wrong field must be focused and on screen. Repeat with an error only the server finds, and with the wrong field in a closed tab or section. Nothing visible happening is **Major**, as is a submit button greyed out with no reason; errors shown without focus are **Minor**, or **Major** when the first one is off screen.
+- **Lists stay usable** — with 100+ rows, measure search, filter, sort and paging (below). While each one loads, type more in the search box, scroll and open a menu: all must respond. Type two searches quickly with the first answer delayed: the rows must match the second, and the typed text must stay.
 - **States** — empty, loading, error, and overflow (long strings, many rows). Empty states are the most commonly unbuilt.
 - **Navigation** — every route in, every route out, plus browser back.
 - **Change of mind** — fill the flow (cart with items, half-done form), then go back and change every earlier choice: branch, channel or delivery app, customer, order type, date. A selector that is disabled, hidden or refuses ("clear the cart first") is **Major**, or **Blocker** when the only way out loses the work. A change that silently drops items or keeps stale prices or tax is **Major**. The only acceptable lock is an irreversible external fact (payment captured, already sent), shown with a reason in words and a route out.
@@ -89,6 +91,17 @@ Report the outermost offenders with how far each sticks out. Children inherit th
 Ultra-wide is a separate question: at 2560 the objective failure is still overflow or content that becomes unreachable — a layout that merely *looks* sparse or over-stretched is a judgement call and belongs in `ui-audit`, not here.
 
 **Runtime health per in-scope page:** `../app-teardown/motion-pass.sh <s> open <url>` (twice per page; flags vary with startup timing) and, in a never-used session, `… perf <url>`. A flash before entrance, an element left hidden, an entrance that replays on re-render, a long frame ≥100 ms or CLS > 0.1 is a bug (Major; Blocker if content stays hidden), reported with the clip `defect-clips.py` writes. Run `perf` first if a long frame might be the probe, not the site. Flutter: `../app-teardown/flutter/motion_pass.dart` in a widget test, `perf_test.dart` for frames; same severities.
+
+**Interaction speed: measure it, don't feel it.** `perf` above covers page load only. For an action, use [interaction-probe.js](interaction-probe.js):
+
+```bash
+agent-browser --session <s> eval "$(cat <this skill>/interaction-probe.js)"        # once per full page load
+agent-browser --session <s> eval "__ia.start('<list css>', '<part of its request URL>')"
+# the real action: click the search box, `keyboard type abc`; or click a sort header
+agent-browser --session <s> eval "__ia.stop()"      # pass, worstFreezeMs, firstRowsMs, allRowsMs
+```
+
+A freeze over 200 ms, or first rows later than 300 ms after the answer, is **Major**. `firstRowsMs: null` means the list never changed: not measured, not a pass. A late skeleton also counts as a change, so check that the first paint was real rows. Confirm a failure on a production build before reporting it, because dev mode is slower. With fewer than 100 rows available, seed more or list it under "Not covered". Check the probe itself with `interaction-selftest.sh`.
 
 **Filter dev-server noise.** Under Vite dev the console carries HMR chatter, `[vite] connected`, and source-map warnings — none are bugs. Unbundled modules and `transferSize: 0` are dev-mode artifacts, not performance findings. Report only errors originating in application code.
 

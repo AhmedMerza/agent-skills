@@ -143,6 +143,8 @@ Then:
      its tint, not on white: >= 4.5:1. *(a till: every normal order carried a red "Jahez" chip,
      so normal orders read as alerts; the alert's red-on-pink text was washed out.)*
    - **A disabled control says why, in words** beside it. A greyed button with no reason is a bug.
+     A form's submit button is not greyed for missing fields at all: it stays clickable and leads to
+     the first problem ([forms](reference/interaction-design.md#forms-that-say-what-is-wrong)).
    - **People change their mind; the screen lets them.** Choices that set up later work stay
      changeable after that work starts. Examples: the branch or store, the channel (dine-in,
      takeaway, delivery, which delivery app), the customer, the table, the price list, the order
@@ -363,6 +365,11 @@ Don't write the motion yourself; `animate` owns it.
 - [ ] Spacing and type sizes come from the scale, not from eyeballed one-off values.
 - [ ] Empty, loading, and error states exist and say something useful.
 - [ ] Each data section loads and fails on its own (own skeleton, visible error + Retry); no page-wide spinner, no caught error left unrendered.
+- [ ] Searching, filtering, sorting and paging with 100+ rows never freeze the page (≤200 ms), and rows
+      show ≤300 ms after the server answers, **measured**; the newest search wins
+      ([never freeze the page](reference/interaction-design.md#never-freeze-the-page)).
+- [ ] Forms: required fields are marked before typing; submit stays clickable, shows every error and
+      focuses the first wrong field, server errors included; "2 fields left" sits beside the button.
 - [ ] Every meaningful async action gives immediate, local feedback; stays understandable while
       pending; prevents accidental duplicate submissions; then shows the real success or failure.
       A failure keeps the user's input and offers the next useful action, such as retrying.
