@@ -35,6 +35,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `qa-sweep` | Drives the running app in a real browser to find what's broken. Reports, never fixes. |
 | `persona-walkthrough` | Blind persona subagents (new customer, artist, admin…) use the app cold on an emulator and report where they get lost, how it feels, and why — each finding with a code-verified fix. |
 | `ready-check` | Judges a whole app, not a change: lists every job each role does (from the old system, records and complaints), finds what's missing, then works full shifts and awkward sequences before real users do. |
+| `before-you-test` | Before a person does a real test with a device, an outside company's system or a one-time code: compares the build with the vendor's guide, scans it for missing parts, says what never ran and what can't be undone. |
 | `ponytail` | Lazy-senior-dev discipline — YAGNI, reuse first. Put its ladder in `CLAUDE.md` to make it always-on; as a skill it rarely auto-fires. |
 | `ui-audit` | Technical UI checks (a11y, perf, theming, responsive) → scored report. |
 | `break-ui` | Feed a component realistic worst-case data (long en/ar names, missing prices, huge counts) and report what breaks. |

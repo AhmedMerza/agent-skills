@@ -32,6 +32,7 @@ jobs:
           python3 -I skills/time-doctor/scripts/time_waste.py --self-test
           python3 -I skills/skill-loop/scripts/history.py --self-test
           python3 -I skills/skill-loop/scripts/waste.py --self-test
+          python3 -I skills/before-you-test/scripts/missing_classes.py --self-test
 
   heavy-queue:
     runs-on: ubuntu-latest
