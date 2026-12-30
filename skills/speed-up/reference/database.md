@@ -17,6 +17,9 @@
 8. Many small writes: batch them. Keep transactions short, with no outside calls inside.
 
 ## Traps
+- A theory from reading the SQL is not a finding. Run old and new through `EXPLAIN` and a timed read on real data first: a "bad" `NOT IN` may already use the index well.
+- A comparison that returns no rows is fast for the wrong reason. Check the row count of both versions before reading the times (wrong type name, wrong case, broken escaping).
+- `WHERE id IN (subquery)` with an aggregate can start from the big table. Compare it with joining from the small side and `DISTINCT`.
 - Each index slows writes and uses memory. Measure an insert/update too.
 - Adding an index on a large live table can lock it or lag replicas. Give the size and the online method; the owner decides when.
 - The planner chooses differently on small data. An index proven on 1,000 rows is not proven.

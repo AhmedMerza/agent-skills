@@ -16,6 +16,8 @@ Tools (Debugbar, EXPLAIN, Xdebug, DevTools, Lighthouse) only show where time goe
 - **One thing** (page, screen, endpoint, job, function): go to step 2.
 - **"Everything", or an app:** list every page, screen, endpoint, job and command from the code (route list, router, scheduler). Fix the **shared cost** first: boot, middleware, layout data, main bundle, compression, app startup, since it speeds up every row. Then work down the list by *time × how often it is used*. Keep the list in a ledger file outside tracked files, with a state for each row, so another session can continue. Rows not reached are reported as **not checked**, never as fine.
 
+**Ask the live system before reading code** (read-only, where the project allows it): Pulse, APM, the slow-query log and access logs name the real targets in minutes. Then compare the slow **share**, not the count, by user, tenant and endpoint. If one account is slow on every page, the cause is that account's data in shared code (sessions, logins, permissions, notifications), not the pages.
+
 Read the playbook for each layer involved, before measuring:
 
 | Layer | Read |

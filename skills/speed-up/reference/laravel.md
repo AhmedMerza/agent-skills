@@ -27,6 +27,8 @@
 | Heavy providers and middleware on every route | Deferred providers, only the route groups that need them |
 | Imports and jobs, row by row | `upsert`/`insert` in chunks, `lazyById`, one transaction per chunk, no per-row events **unless history or listeners depend on them** |
 
+- Package queries on every request (login tracking, blockers, settings, audit): check their indexes against the account with the **most** rows, and whether a "not found" result is looked up again.
+
 ## Traps
 - `insert`, `upsert`, `toBase()` and bulk `update` skip model events: audit history, observers, casts and tenant scopes. Keep them working.
 - `Concurrency::run` starts processes that boot the app. It pays off only for waits much longer than a boot.
