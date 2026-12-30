@@ -37,6 +37,38 @@ await_output() {
   fail "missing '$pattern' in $file"
 }
 
+positional_test_lanes() {
+  local runner=$1
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/bin/$runner"
+  chmod +x "$dir/bin/$runner"
+  export PATH="$dir/bin:$PATH"
+  case "$runner" in
+    node)
+      assert_lane batch node --test
+      assert_lane batch node --test --test-reporter tests/reporter.mjs
+      assert_lane test node --test tests/a.test.js
+      assert_lane test node --test --test-reporter spec checks 'other checks'
+      assert_lane test node --test -- -check.js
+      ;;
+    dart)
+      assert_lane batch dart test
+      assert_lane batch dart test --reporter expanded
+      assert_lane test dart test test/a_test.dart
+      assert_lane test dart test --reporter expanded checks
+      ;;
+  esac
+  echo "$runner-test-lanes: PASS"
+}
+
+assert_lane() {
+  local lane=$1 output
+  shift
+  output=$("$heavy_bin" "$@" 2>&1) || fail "$*: $output"
+  [[ "$output" == *"$lane slot "*' acquired '* ]] ||
+    fail "$*: expected $lane lane, got: $output"
+}
+
 playwright_regressions() {
   local status=0
   mkdir -p "$dir/bin"
@@ -162,6 +194,8 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
+  node-test-lanes) positional_test_lanes node; exit ;;
+  dart-test-lanes) positional_test_lanes dart; exit ;;
   playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
   playwright-last-grep|playwright-versioned) playwright_effective_target "$1"; exit ;;
   cancel-ignoring-term) cancel_ignoring_term; exit ;;
@@ -389,6 +423,8 @@ unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
 default_slots
+positional_test_lanes node
+positional_test_lanes dart
 playwright_regressions
 playwright_effective_target playwright-last-grep
 playwright_effective_target playwright-versioned

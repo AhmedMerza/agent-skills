@@ -299,6 +299,26 @@ if [ "$playwright_test" = 0 ] && [ "$is_test" = 1 ]; then
     esac
   done
 fi
+# Node and Dart discover a suite without positional paths. Keep that form in batch.
+case "${1##*/}:${2:-}" in
+  node:--test|dart:test)
+    is_test=0
+    for ((i = 2; i < ${#args[@]}; i++)); do
+      case "${args[i]}" in
+        --)
+          for operand in "${args[@]:i+1}"; do
+            if [ -n "$operand" ]; then is_test=1; has_target=1; break; fi
+          done
+          break ;;
+        -?*=*|--test-only|--test-force-exit|--experimental-test-coverage) ;;
+        --test-concurrency|--test-global-setup|--test-isolation|--test-name-pattern|--test-reporter|--test-reporter-destination|--test-shard|--test-skip-pattern|--test-timeout|--experimental-test-isolation|-r|--reporter)
+          # These options take a value, which may itself look like a test path.
+          ((i += 1)) ;;
+        -*) break ;; # Unknown option arity: keep the existing batch lane.
+        ?*) is_test=1; has_target=1; break ;;
+      esac
+    done ;;
+esac
 if [ "$is_test" = 1 ] && [ "$has_target" = 0 ]; then
   echo "[heavy] refused: give test files / --filter / -k (no full local suites; CI runs the full suite)" >&2
   exit 64
