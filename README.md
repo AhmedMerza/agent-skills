@@ -55,6 +55,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `skill-loop` | Makes a skill faster and cheaper without losing quality: measure, fix a copy, blind old-vs-new, ask before installing. |
 | `skill-compare` | Prices an external skill against this collection. Verdict: adopt/graft/skip. |
 | `skill-audit` | Watches installed skills for misbehavior; proposes fixes only on repeat evidence. |
+| `speed-up` | Makes a page, screen, query, job or whole app as fast as it can be, slow or not: measures each slice's floor, then keeps only proven gains. Laravel, JS/TS, Flutter/Dart, SQL and others. |
 | `time-doctor` | Finds wasted time (slow builds, tests, waits, needless soaks) from history and the current step, fixes the cause, proves it. CI goes to `ci-doctor`. |
 
 ## When to reach for which
