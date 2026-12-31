@@ -76,15 +76,18 @@ class DiskGuardTest(unittest.TestCase):
         }
         (self.root / 'config.toml').write_text('# No load limits needed for these scenarios\n')
 
-    def sample(self, minute, root=155, kingston=99, load1=25, load5=285, cpu=10, io=5, idle=50, mem=120, cpu60=10, io60=5, check=True):
+    def sample(self, minute, root=155, kingston=99, load1=25, load5=285, cpu=10, io=5,
+               idle=50, mem=120, cpu60=10, io60=5, io_full=0, check=True):
         when = datetime.datetime(2026, 12, 31, minute // 60, minute % 60, tzinfo=BAHRAIN)
         for name, value in [('cpu', cpu), ('io', io)]:
             path = self.root / 'proc-pressure' / name
             if value is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(f'some avg10={value} avg60={cpu60 if name == "cpu" else io60} avg300=99.99 total=123\n'
-                                'full avg10=0.00 avg60=0.00 avg300=6.00 total=123\n')
+                some60 = cpu60 if name == 'cpu' else io60
+                full10 = io_full if name == 'io' else 0.0
+                path.write_text(f'some avg10={value} avg60={some60} avg300=99.99 total=123\n'
+                                f'full avg10={full10} avg60={min(full10, some60)} avg300=6.00 total=123\n')
         sample_env = self.env | {
             'HOST_GUARD_CPU_IDLE': str(idle),
             'HOST_GUARD_MEM_AVAILABLE_GB': str(mem),
@@ -296,6 +299,31 @@ class DiskGuardTest(unittest.TestCase):
         self.assertIn('limit = 6', cfg.read_text())
         self.sample(13, load1=95, load5=98, idle=14)
         self.assertIn('limit = 2', cfg.read_text())
+
+    def replay_load_burst(self, *, pause, **pressure):
+        cfg = self.root / 'config.toml'
+        cfg.write_text('[[runners]]\n  id = 13\n  limit = 6\n')
+        marker = self.root / 'heavy/PAUSE'
+        for elapsed in range(11):
+            self.sample(651 + elapsed, load1=587, load5=300, mem=554,
+                        **({'idle': 48 + 4 * (elapsed % 2), 'cpu': 4.6, 'cpu60': 10,
+                            'io': 13, 'io60': 13, 'io_full': 4.5} | pressure))
+            with self.subTest(elapsed=elapsed, check='heavy pause'):
+                self.assertEqual(marker.exists(), pause and elapsed >= 5)
+            with self.subTest(elapsed=elapsed, check='runner limit'):
+                limit = 2 if pause and elapsed >= 10 else 6
+                self.assertIn(f'limit = {limit}', cfg.read_text())
+
+    def test_load_587_with_spare_capacity_does_not_pause_or_cut(self):
+        # Dec 31, 10:51 Bahrain. PSI avg60 and I/O some are synthetic.
+        # Extend the measured sample across the stage thresholds to test both controls.
+        self.replay_load_burst(pause=False)
+
+    def test_load_587_with_cpu_pressure_pauses_and_cuts(self):
+        self.replay_load_burst(pause=True, idle=10, cpu60=35)
+
+    def test_load_587_with_io_pressure_pauses_and_cuts(self):
+        self.replay_load_burst(pause=True, io=50, io60=45, io_full=41)
 
     def test_failed_telemetry_and_state_write_do_not_prevent_local_pause(self):
         state = self.root / 'state'
