@@ -3,6 +3,7 @@ set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 heavy_bin="${HEAVY_BIN:-$root/scripts/heavy}"
+unset HEAVY_PRIORITY
 dir=$(mktemp -d)
 sleep_pids=()
 run_groups=()
@@ -95,11 +96,103 @@ queue_fixture() {
 }
 
 enqueue() {
-  local number=$1
-  setsid "$heavy_bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$dir/order" \
+  local number=$1 bin=${2:-$heavy_bin} order=${3:-$dir/order}
+  : > "$dir/waiter-$number"
+  setsid "$bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$order" \
     7>&- >"$dir/waiter-$number" 2>&1 &
   waiter=$!
   run_groups+=("$waiter")
+}
+
+priority_order() {
+  local scenario=$1 i order="$dir/priority-$1.order" expected last legacy_bin status=0
+  queue_fixture "priority-$scenario"
+  case "$scenario" in
+    order)
+      expected=$'4\n1\n2\n3'; last=3
+      for i in 1 2 3; do
+        enqueue "$i" "$heavy_bin" "$order"
+        await_output "queued $i of $i waiting" "$dir/waiter-$i"
+      done
+      HEAVY_PRIORITY=1 enqueue 4 "$heavy_bin" "$order"
+      # Check admission order before checking the new status marker, so old
+      # heavy fails this regression specifically on ordering.
+      await_output 'queued [0-9]+ of 4 waiting' "$dir/waiter-4"
+      [ ! -e "$order" ] || fail "priority bypassed the batch slot cap"
+      ;;
+    pause)
+      expected=$'2\n1'; last=1
+      touch "$HEAVY_DIR/PAUSE"
+      flock -u 7
+      enqueue 1 "$heavy_bin" "$order"
+      await_output 'host busy' "$dir/waiter-1"
+      HEAVY_OWNER=1 HEAVY_PRIORITY=1 enqueue 2 "$heavy_bin" "$order"
+      await_output 'host busy' "$dir/waiter-2"
+      await_output 'queued 1 of 2 waiting, slots used 0/1 \[priority\]' "$dir/waiter-2"
+      [ ! -e "$order" ] || fail "priority bypassed PAUSE"
+      rm "$HEAVY_DIR/PAUSE"
+      ;;
+    fifo)
+      expected=$'2\n3\n1'; last=1
+      enqueue 1 "$heavy_bin" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      for i in 2 3; do
+        HEAVY_PRIORITY=1 enqueue "$i" "$heavy_bin" "$order"
+        await_output "queued $((i - 1)) of $i waiting.*\[priority\]" "$dir/waiter-$i"
+      done
+      ;;
+    lanes)
+      expected=1; last=1
+      HEAVY_PRIORITY=1 enqueue 1 "$heavy_bin" "$order"
+      await_output 'slots used 1/1 \[priority\]' "$dir/waiter-1"
+      mkdir -p "$dir/priority-bin"
+      printf '#!/bin/sh\nexit 0\n' > "$dir/priority-bin/pytest"
+      chmod +x "$dir/priority-bin/pytest"
+      PATH="$dir/priority-bin:$PATH" assert_lane test pytest -k target
+      PATH="$dir/priority-bin:$PATH" HEAVY_PRIORITY=1 "$heavy_bin" pytest >"$dir/priority-full" 2>&1 || status=$?
+      [ "$status" -eq 64 ] || fail "priority allowed an untargeted test (exit $status)"
+      [ ! -e "$order" ] || fail "batch priority used an available test slot"
+      ;;
+    mixed)
+      last=3
+      legacy_bin=${HEAVY_LEGACY_BIN:-$dir/legacy-heavy}
+      if [ -z "${HEAVY_LEGACY_BIN:-}" ]; then
+        # Smoke CI uses a shallow checkout. Use the unchanged FIFO scanner
+        # and ticket parser there. Local runs can supply the actual old binary.
+        sed '/^queue_has_predecessor() {/,/^}/d; s/queue_has_older/queue_has_predecessor/g' "$heavy_bin" > "$legacy_bin"
+        chmod +x "$legacy_bin"
+      fi
+      enqueue 1 "$legacy_bin" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      HEAVY_PRIORITY=1 enqueue 2 "$heavy_bin" "$order"
+      await_output 'queued 1 of 2 waiting.*\[priority\]' "$dir/waiter-2"
+      enqueue 3 "$legacy_bin" "$order"
+      await_output 'queued 3 of 3 waiting' "$dir/waiter-3"
+      ;;
+  esac
+  flock -u 7
+  await_output "^$last\$" "$order" 150
+  for i in "${run_groups[@]}"; do
+    wait "$i" || fail "priority ($scenario): waiter $i failed"
+  done
+  run_groups=()
+  exec 7>&-
+  if [ "$scenario" = mixed ]; then
+    # The older old waiter can race the priority ticket. The younger old
+    # waiter must see both tickets and wait its turn.
+    case "$(cat "$order")" in
+      $'1\n2\n3'|$'2\n1\n3') ;;
+      *) fail "mixed-version start order was $(paste -sd, "$order")" ;;
+    esac
+  else
+    [ "$(cat "$order")" = "$expected" ] ||
+      fail "priority ($scenario) start order was $(paste -sd, "$order"); expected $(tr '\n' ',' <<< "$expected" | sed 's/,$//')"
+  fi
+  if [ "$scenario" = order ]; then
+    grep -Eq 'queued 1 of 4 waiting, slots used 1/1 \[priority\]' "$dir/waiter-4" ||
+      fail "priority status omitted the priority marker or queue position"
+  fi
+  echo "priority-$scenario: PASS"
 }
 
 fifo_order() {
@@ -644,6 +737,7 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
+  priority-order|priority-pause|priority-fifo|priority-lanes|priority-mixed) priority_order "${1#priority-}"; exit ;;
   fifo-order) fifo_order; exit ;;
   fifo-stopped-registration) fifo_stopped_registration; exit ;;
   fifo-stopped-admission) fifo_stopped_admission; exit ;;
@@ -890,6 +984,7 @@ unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
 fifo_order
+for scenario in order pause fifo lanes mixed; do priority_order "$scenario"; done
 rm "$dir/order"
 fifo_killed_waiter
 original_path=$PATH

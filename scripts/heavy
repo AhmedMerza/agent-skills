@@ -7,7 +7,7 @@
 #   heavy dart run build_runner build -d       (non-test heavy jobs just queue + nice)
 # Targeted test runs: at most HEAVY_SLOTS (default 8) at once host-wide; every other command (batches, audits,
 # builds): their own lane of HEAVY_BATCH_SLOTS (default 3). Each at nice 19. Each lane admits
-# live, non-stopped waiters to slots in ticket order. Stopped waiters keep their
+# live, non-stopped waiters to slots in priority order, then in ticket order. Stopped waiters keep their
 # ticket and are eligible again on resume. Payload start timing after admission can vary.
 # Owner lane: 1 extra slot for a person's own runs (typed in a terminal, or HEAVY_OWNER=1). Agents never take it.
 # While $HEAVY_DIR/PAUSE exists (host-guard: high load or low disk) no NEW slot is granted, except in the owner lane.
@@ -27,6 +27,10 @@ Use a fresh name for each run. --wait returns the command's exit code,
 or 124 if the run is still pending after the time limit (default 280s).
 --cancel sends TERM to the run group, then KILL after 10s if needed.
 A cancelled run returns 143.
+
+Use HEAVY_PRIORITY=1 heavy <command...> for the owner's named top item only.
+It takes the next available slot in its regular lane ahead of normal waiters,
+in FIFO order with other priority runs. Host-guard pauses still apply.
 EOF
 }
 
@@ -60,7 +64,7 @@ ticket_runnable() {
 # A follower watches its predecessor's ticket every poll and checks its
 # process state on a two-second timer. Ticket removal wakes followers on
 # the next poll, and a stopped predecessor is skipped on the next check.
-queue_has_predecessor() {
+queue_has_older() {
   local entry earlier_exists=0
   if [ "${no_earlier_tickets:-0}" -eq 1 ]; then return 1; fi
   if [[ -n "${ahead:-}" && -d "$ahead" ]]; then
@@ -71,7 +75,7 @@ queue_has_predecessor() {
     fi
   fi
   ahead=
-  for entry in "$ticket_prefix"*; do
+  for entry in "$ticket_prefix"*"$priority_suffix"; do
     ticket_number=${entry#"$ticket_prefix"}
     ticket_number=${ticket_number%%.*}
     if [[ "$ticket_number" =~ ^[1-9][0-9]*$ ]] && ((ticket_number < sequence)); then
@@ -86,6 +90,19 @@ queue_has_predecessor() {
   # All earlier tickets were published before ours, so once their directories
   # are gone, no older ticket can appear again.
   if [ "$earlier_exists" -eq 0 ]; then no_earlier_tickets=1; fi
+  return 1
+}
+
+queue_has_predecessor() {
+  local entry
+  queue_has_older && return 0
+  if [ -z "$priority_suffix" ]; then
+    # Unlike older tickets, newer priority tickets can appear at any time.
+    # Repeat this check under the admission mutex even with no older tickets.
+    for entry in "$ticket_prefix"*.; do
+      ticket_runnable "$entry" && return 0
+    done
+  fi
   return 1
 }
 
@@ -107,7 +124,9 @@ if [[ ${1:-} == --queue-transaction ]]; then
     ((sequence += 1))
     printf '%s\n' "$sequence" > "$seq_file.tmp" &&
       mv -f -- "$seq_file.tmp" "$seq_file" || exit 1
-    ticket="$ticket_prefix$sequence.$1.$2.$boot_id"
+    # A trailing delimiter marks priority atomically in the ticket name.
+    # The old four-field IFS=. read ignores it and still sees a live ticket.
+    ticket="$ticket_prefix$sequence.$1.$2.$boot_id$3"
     mkdir -- "$ticket" || exit 1
     exec 8>&-
     printf '%s\n' "$sequence"
@@ -115,6 +134,8 @@ if [[ ${1:-} == --queue-transaction ]]; then
   fi
 
   ticket=$1 sequence=$2 pause_file=$3 no_earlier_tickets=$4
+  priority_suffix=
+  [[ "$ticket" == *. ]] && priority_suffix=.
   shift 4
   ticket_runnable "$ticket" && ! queue_has_predecessor || exit 75
   if [[ -n "$pause_file" && -e "$pause_file" ]]; then exit 75; fi
@@ -358,6 +379,9 @@ case "${1:-}" in
     ;;
 esac
 [ $# -gt 0 ] || usage_error
+priority_suffix=
+[[ ${HEAVY_PRIORITY:-0} == 1 ]] && priority_suffix=.
+unset HEAVY_PRIORITY
 
 save_status() {
   if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
@@ -494,7 +518,7 @@ dir="${HEAVY_DIR:-/tmp/heavy-slots}"
 # audits, batches, builds ("batch", HEAVY_BATCH_SLOTS, default 3) — so a long batch never blocks a targeted test.
 if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-8}"
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-3}"; fi
-if [ "$HEAVY_OWNER" = 1 ]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
+if [[ "$HEAVY_OWNER" == 1 && -z "$priority_suffix" ]]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
 poll="${HEAVY_POLL:-1}"
 numeric_poll=0
 busy_poll=$poll
@@ -528,14 +552,14 @@ queue_transaction() {
 }
 while :; do
   status=0
-  sequence=$(queue_transaction register "$$" "$start_time") || status=$?
+  sequence=$(queue_transaction register "$$" "$start_time" "$priority_suffix") || status=$?
   case "$status" in
     0) break ;;
     75) queue_sleep "$poll" ;;
     *) exit 1 ;;
   esac
 done
-ticket="$ticket_prefix$sequence.$$.$start_time.$boot_id"
+ticket="$ticket_prefix$sequence.$$.$start_time.$boot_id$priority_suffix"
 
 queue_snapshot() {
   local entry
@@ -544,7 +568,11 @@ queue_snapshot() {
   for entry in "$ticket_prefix"*; do
     if ticket_runnable "$entry"; then
       ((waiting += 1))
-      if ((ticket_number < sequence)); then ((position += 1)); fi
+      if [[ "$entry" == *. ]]; then
+        if [[ -z "$priority_suffix" ]] || ((ticket_number < sequence)); then ((position += 1)); fi
+      elif [[ -z "$priority_suffix" ]] && ((ticket_number < sequence)); then
+        ((position += 1))
+      fi
     fi
   done
 }
@@ -557,6 +585,7 @@ queue_status() {
   ) || return
   [ -d "$ticket" ] || return
   message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"
+  if [[ -n "$priority_suffix" ]]; then message+=" [priority]"; fi
   echo "[heavy] $message" >&2
   if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
     # A late report cannot overwrite the authoritative started status.
