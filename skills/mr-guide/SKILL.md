@@ -54,8 +54,10 @@ Use headings, tables and callout boxes. **No paragraph longer than 3 lines.**
 The box opens with the **human review call** from `/ship-check` in large type: **👀 Review** <the parts to read, file:line>, **👁 Glance** (the screenshots below are enough), or **✅ No review needed** <why>. If ship-check hasn't run, make the call with its rules (section 5 of `/ship-check`) and say so. Never upgrade 👀 to ✅ to make the page look calm.
 
 0–5 items the merger MUST know, **one line each**, each with a severity marker:
-`BLOCKER` (do not merge until resolved) · `RISK` · `CHANGE` (user-visible behaviour change) ·
-`DATA` (migration, backfill, irreversible) · `DECIDE` (needs the merger's call).
+🔴 stops something (do not merge, deploy or go live until resolved) · 🟠 someone must act (a setting, backfill,
+manual step, or the merger's own decision) · 🟡 good to know (risk, user-visible behaviour change, migration).
+Same meanings as the PR/MR description's "Read this first". Start each with when it matters: before merge,
+after deploy, before go-live. Say so when a migration or change cannot be undone.
 Sources: risky spots in the diff, migrations, behaviour changes, config/env/permission changes,
 spec divergences (issue asks X, branch does Y — state flatly, do not adjudicate), unhandled UI states,
 anything not reversible by a revert.
@@ -158,8 +160,8 @@ would need before/after shots**. A missing screenshot does not stop a diagnostic
 
 The guide is an **HTML page** (it holds images and tables; terminal text cannot).
 
-1. Build one self-contained HTML file: headings, tables, callout boxes (`BLOCKER`/`RISK`/`DATA`
-   red-amber, `CHANGE`/`DECIDE` blue), `<details>` for folded detail, screenshots in a two-column
+1. Build one self-contained HTML file: headings, tables, callout boxes (🔴 red, 🟠 orange,
+   🟡 yellow), `<details>` for folded detail, screenshots in a two-column
    table. Light/dark safe, readable at phone width, no horizontal scroll.
 2. **If the Artifact tool is available, publish with it** (follow its design-skill contract) and upload
    screenshots as files/assets; print the URL. Otherwise write the `.html` (images as relative files or

@@ -116,9 +116,9 @@ Creates a merge/pull request for the current branch using the resolved provider'
 11. **🎯 Suggest reviewers**: Based on code ownership rules (unless reviewers specified or --skip-suggestions)
 12. **🎯 Detect template**: Based on commit message (feat:, fix:, hotfix:, etc.) (unless --template specified)
 13. **🎯 Detect labels**: Based on file patterns and commit messages (unless --skip-labels)
-14. **Generate details**: Title, description (with template), reviewers/assignee, labels
+14. **Generate details**: Title, description (layout in "PR/MR description" below), reviewers/assignee, labels
 15. **Create the MR/PR immediately**: run the provider's create command (see "Creating the MR/PR") with reviewers (default) OR assignee (if `--assignee`) plus labels
-16. **Return URL**: Display the MR/PR web URL with reviewer/assignee/labels info
+16. **Return URL**: Display the MR/PR web URL with reviewer/assignee/labels info, then repeat the 🔴 and 🟠 items from "Read this first" so the user sees them without opening it
 
 ## Options
 - `--draft` - Create as draft MR/PR
@@ -231,7 +231,16 @@ Based on file changes:
 
 ### 3. MR/PR Templates
 
-**What it does**: Uses pre-defined templates for different change types with structured checklists.
+**PR/MR description** — the reader decides in under a minute, so warnings come first. Always this order:
+1. **First line:** what changes for people, in one plain sentence, plus the issue link.
+2. **`## Read this first`:** 🔴 stops something · 🟠 someone must act · 🟡 good to know. One or two short sentences each, starting with *when* it matters (before merge, after deploy, before go-live). Known bugs, skipped checks (`--no-verify`), manual steps, extra work for staff and what was not tested always go here. None → "Nothing needs your attention."
+3. **`## What changes`:** a small before/after table or up to 5 bullets, then screenshots.
+4. **`## Deploy`** (migrations, settings, order; omit if none) and **`## Tested`** (results, not a list of test names).
+5. **`<details>`:** class names, internals, rejected alternatives.
+
+At most 250 visible words; images, `<details>` and persona sections don't count. Move warnings up, never drop them to fit. For a bug found but not fixed here, offer to file an issue and link it from the warning. `scripts/mr-body-check.py` (a Claude Code hook) refuses to open a PR/MR without the section or far over the limit.
+
+**Templates** add type-specific sections. If a repo template has its own headings or checklists, keep the order above, fold its checklists into `<details>`, and put any unchecked item that matters under "Read this first".
 
 **Persona evidence block** (added to any template when the change came from `/persona-walkthrough` findings):
 ```
@@ -257,24 +266,29 @@ Before = the persona's own `step-NNN.png`; After = the same screen on the fixed 
 
 📝 Description (from template):
 ─────────────────────────────────
-## Summary
-feat(shipments): add pickup details to API responses
+Drivers see the pickup address and contact on every shipment.
 
-## Changes Made
-- Added PickupDetails DTO
-- Updated ShipmentResource with pickup info
-- Added pickup relationship to Shipment model
+## Read this first
+- 🟠 **After deploy:** run the backfill command, or shipments created before today show no pickup details.
+- 🟡 **Good to know:** not tested on shipments with more than one pickup.
 
-## Testing
-- [x] Unit tests added/updated
-- [x] Feature tests added/updated
-- [x] Manual testing completed
+## What changes
+| | Before | After |
+|---|---|---|
+| Shipment in the driver app | Delivery address only | Pickup and delivery address |
 
-## Quality Checks
-- [x] Formatter passed
-- [x] Static analysis passed
-- [x] Controllers kept thin
-- [x] Permission checks added
+## Deploy
+One migration, adds a table.
+
+## Tested
+12 new tests pass.
+
+<details>
+<summary>Technical details</summary>
+
+- `PickupDetails` DTO, returned by `ShipmentResource`.
+
+</details>
 ─────────────────────────────────
 ```
 
@@ -523,7 +537,7 @@ glab api --method POST projects/<FORK_ID>/merge_requests \
   -F target_branch=dev \
   -F target_project_id=2 \
   -F title="feat: my feature" \
-  -F description="My changes" \
+  -F description=@description.md \
   -F reviewer_ids[]=7
 
 # OR create with assignee
@@ -532,7 +546,7 @@ glab api --method POST projects/<FORK_ID>/merge_requests \
   -F target_branch=dev \
   -F target_project_id=2 \
   -F title="feat: my feature" \
-  -F description="My changes" \
+  -F description=@description.md \
   -F assignee_id=7
 ```
 
