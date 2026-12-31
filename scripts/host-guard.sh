@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # host-guard — load guard for the shared dev host. Run from cron every 5 min. NEVER kills anything.
 #  * every run: append 5-min load + top 15 processes (cpu, age, cwd, user) to ~/.local/state/host-guard/guard.log
-#  * 5-min load > HIGH (100), staged: 2 consecutive runs -> stage 1: stop granting NEW heavy slots (touch
-#    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd consecutive run, stage 1 in place ->
+#  * 5-min load > HIGH (100) increments the high count, and load < LOW (60) resets it. The count holds between
+#    those thresholds (inclusive). 2 high runs -> stage 1: stop granting NEW heavy slots (touch
+#    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd high run, stage 1 in place ->
 #    stage 2: LOWER the `limit = N` of heavy runner lanes in config.toml (HOST_GUARD_CONFIG, default
 #    ~/.gitlab-runner/config.toml; gitlab-runner reloads it on change). Never pauses a runner, never raises a limit,
 #    never below 1 (no lane ever reaches 0). Targets HOST_GUARD_LIMITS (default 13:2,4:3); from the 4th
-#    consecutive high run also HOST_GUARD_LIMITS_HIGH (default 3:1,5:1). Ids in HOST_GUARD_KEEP (comma-separated) are
+#    high run also HOST_GUARD_LIMITS_HIGH (default 3:1,5:1). Ids in HOST_GUARD_KEEP (comma-separated) are
 #    never touched. Each write: hash guard (config changed by someone else since our last write -> alert, write
 #    nothing), backup to $STATE_DIR/config.toml.bak-<ts> (mode 0600: it holds runner tokens) once per episode (last 5
 #    kept), only that runner block's limit line rewritten, temp file + fsync + os.replace. Original limits kept in
@@ -85,7 +86,11 @@ log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW
 for p in P[:15]:
     log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
 
-st['hi'] = st['hi'] + 1 if load > HIGH else 0
+load_high = load > HIGH
+if load_high:
+    st['hi'] += 1
+elif load < LOW:
+    st['hi'] = 0
 st['lo'] = st['lo'] + 1 if load < LOW else 0
 st['hlo'] = st['hlo'] + 1 if load < HRES else 0
 
@@ -256,7 +261,8 @@ if st['hlo'] >= 2 and not st['disk_low'] and st['heavy_paused']:
     except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
     st['heavy_paused'] = False
     alert(f'load {load} < {HRES:g} twice: heavy slots resumed (runner limits still lowered: {st["limits"]}, paused: {st["paused"]})')
-if st['hi'] >= 2 or st['disk_low']:
+# A held high count cannot reapply the pause on a heavy-resume sample inside the band.
+if (load_high and st['hi'] >= 2) or st['disk_low']:
     # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
     try:
         os.makedirs(os.path.dirname(HEAVY_PAUSE), exist_ok=True); open(HEAVY_PAUSE, 'a').close()
@@ -264,7 +270,7 @@ if st['hi'] >= 2 or st['disk_low']:
             alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); runner limits untouched unless load stays high. Nothing killed')
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
-if (st['hi'] >= 3 or st['disk_low']) and st['heavy_paused']:
+if ((load_high and st['hi'] >= 3) or st['disk_low']) and st['heavy_paused']:
     # stage 2: lower heavy lane limits (no runner is paused; every lane keeps >= 1 slot). 4th high run: more lanes.
     m = dict(TARGET)
     if st['hi'] >= 4: m.update(TARGET_HIGH)
