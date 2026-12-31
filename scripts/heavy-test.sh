@@ -10,6 +10,9 @@ cleanup() {
   for pid in "${run_groups[@]}"; do
     kill -KILL -- "-$pid" 2>/dev/null || true
   done
+  for pid in "${run_groups[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
   for pid in "${sleep_pids[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
@@ -28,13 +31,492 @@ run_detached() {
 
 fail() { echo "$*" >&2; exit 1; }
 await_output() {
-  local pattern=$1 file=$2
-  for _ in $(seq 1 60); do
+  local pattern=$1 file=$2 attempts=${3:-60} attempt
+  for ((attempt = 0; attempt < attempts; attempt++)); do
     grep -Eq "$pattern" "$file" 2>/dev/null && return
     sleep 0.1
   done
-  cat "$file" >&2
+  if [ -e "$file" ]; then tail -20 "$file" >&2; fi
   fail "missing '$pattern' in $file"
+}
+
+positional_test_lanes() {
+  local runner=$1
+  mkdir -p "$dir/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$dir/bin/$runner"
+  chmod +x "$dir/bin/$runner"
+  export PATH="$dir/bin:$PATH"
+  case "$runner" in
+    node)
+      assert_lane batch node --test
+      assert_lane batch node --test --test-reporter tests/reporter.mjs
+      assert_lane test node --test tests/a.test.js
+      assert_lane test node --test --test-reporter spec checks 'other checks'
+      assert_lane test node --test -- -check.js
+      ;;
+    dart)
+      assert_lane batch dart test
+      assert_lane batch dart test --reporter expanded
+      assert_lane test dart test test/a_test.dart
+      assert_lane test dart test --reporter expanded checks
+      ;;
+  esac
+  echo "$runner-test-lanes: PASS"
+}
+
+assert_lane() {
+  local lane=$1 output
+  shift
+  output=$("$heavy_bin" "$@" 2>&1) || fail "$*: $output"
+  [[ "$output" == *"$lane slot "*' acquired '* ]] ||
+    fail "$*: expected $lane lane, got: $output"
+}
+
+shell_test_lanes() (
+  mkdir -p "$dir/test/softpos_native" "$dir/test/integration/build" "$dir/scripts"
+  touch "$dir/test/softpos_native/run.sh" "$dir/test/integration/build/run.sh" "$dir/scripts/run.sh"
+  cd "$dir" || exit 1
+  assert_lane test bash test/softpos_native/run.sh
+  assert_lane test /usr/bin/bash ./test/softpos_native/run.sh
+  assert_lane batch bash test/integration/build/run.sh
+  assert_lane test sh test/softpos_native/run.sh
+  assert_lane test sh ./test/softpos_native/run.sh
+  assert_lane batch sh test/integration/build/run.sh
+  assert_lane batch bash scripts/run.sh
+  assert_lane batch bash -c 'bash test/softpos_native/run.sh'
+  echo "shell-test-lanes: PASS"
+)
+
+queue_fixture() {
+  export HEAVY_DIR="$dir/$1-slots" HEAVY_POLL=0.1 HEAVY_PROGRESS=1 HEAVY_BATCH_SLOTS=1
+  mkdir "$HEAVY_DIR"
+  exec 7>"$HEAVY_DIR/batch1"
+  flock 7
+}
+
+enqueue() {
+  local number=$1
+  setsid "$heavy_bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$dir/order" \
+    7>&- >"$dir/waiter-$number" 2>&1 &
+  waiter=$!
+  run_groups+=("$waiter")
+}
+
+fifo_order() {
+  local i expected actual
+  queue_fixture fifo
+  for ((i = 1; i <= 20; i++)); do
+    enqueue "$i"
+    await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/waiter-$i"
+  done
+  flock -u 7
+  await_output '^20$' "$dir/order" 150
+  for i in "${run_groups[@]}"; do
+    wait "$i" || fail "waiter $i failed"
+  done
+  run_groups=()
+  exec 7>&-
+  expected=$(seq 20)
+  actual=$(cat "$dir/order")
+  [ "$actual" = "$expected" ] || fail "FIFO start order was $(paste -sd, "$dir/order"); expected 1 through 20"
+  echo "fifo-order (20 waiters): PASS"
+}
+
+fifo_killed_waiter() {
+  local first second third boot reused_ticket
+  queue_fixture killed
+  enqueue 1; first=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+  enqueue 2; second=$waiter
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+  kill -KILL -- "-$first" || fail "could not kill the head waiter"
+  wait "$first" 2>/dev/null || true
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-2"
+  # Simulate PID reuse by adding an older ticket with the live PID and
+  # a different start time. It must not add to the visible queue.
+  read -r boot < /proc/sys/kernel/random/boot_id
+  reused_ticket="$HEAVY_DIR/queue-batch.lock.ticket.1.$second.0.$boot"
+  mkdir "$reused_ticket"
+  enqueue 3; third=$waiter
+  await_output 'queued 1 of 2 waiting' "$dir/waiter-2"
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-3"
+  [ ! -e "$reused_ticket" ] || fail "reused PID ticket was not cleaned up"
+  awk '/queued [0-9]+ of [0-9]+ waiting/ {
+    for (i = 1; i <= NF; i++) if ($i == "queued") position = $(i+1) + 0
+    if (previous && position > previous) exit 1
+    previous = position
+  }' "$dir/waiter-2" || fail "waiter 2 moved backwards in the queue"
+  flock -u 7
+  await_output '^3$' "$dir/order"
+  wait "$second" && wait "$third" || fail "a surviving waiter failed"
+  run_groups=()
+  exec 7>&-
+  [ "$(cat "$dir/order")" = $'2\n3' ] || fail "surviving waiters ran out of order"
+  echo "fifo-killed-waiter and monotonic position: PASS"
+}
+
+# Wrap flock only for these fixtures. Record successful slot locks before
+# heavy can start the payload, and stop the designated waiter while the
+# queue lock is held.
+instrument_flock() {
+  local real_flock
+  real_flock=$(command -v flock)
+  mkdir -p "$dir/instrumented-bin"
+  cat > "$dir/instrumented-bin/flock" <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == 8 && -n ${PROBE_STATUS:-} && $1 != -x ]]; then
+  touch "$PROBE_STATUS"
+fi
+if [[ $1 == -x && -n ${PROBE_MUTEX:-} ]]; then
+  touch "$PROBE_MUTEX"
+fi
+if [[ $1 == -n && -n ${STOP_BEFORE_SLOT_LOCK:-} &&
+      -s "$STOP_BEFORE_SLOT_LOCK" && ! -e "$STOP_BEFORE_SLOT_LOCK.stopped" ]]; then
+  read -r target < "$STOP_BEFORE_SLOT_LOCK"
+  kill -STOP -- "-$target" || exit 1
+  until [[ $(ps -o stat= -p "$target") == T* ]]; do sleep 0.01; done
+  touch "$STOP_BEFORE_SLOT_LOCK.stopped"
+fi
+"$REAL_FLOCK" "$@" || exit "$?"
+if [[ $1 == -x && -n ${STOP_WAITER:-} && ! -e "$STOP_WAITER.stopped" ]]; then
+  read -r target < "$STOP_WAITER"
+  touch "$STOP_WAITER.stopped"
+  kill -STOP -- "-$target"
+elif [[ $1 == -n && $2 =~ ^[0-9]+$ && -n ${RECORD_ADMISSION:-} ]]; then
+  if [[ $(readlink "/proc/$$/fd/$2") == "$HEAVY_DIR"/batch[123] ]]; then
+    printf '%s\n' "$WAITER_NUMBER" >> "$RECORD_ADMISSION"
+  fi
+fi
+SH
+  chmod +x "$dir/instrumented-bin/flock"
+  export REAL_FLOCK="$real_flock"
+  export PATH="$dir/instrumented-bin:$PATH"
+}
+
+fifo_stopped_registration() {
+  local stopped later
+  queue_fixture stopped-registration
+  instrument_flock
+  STOP_WAITER="$dir/to-stop" setsid bash -c 'echo "$$" > "$1"; shift; exec "$@"' bash \
+    "$dir/to-stop" "$heavy_bin" true 7>&- >"$dir/stopped.out" 2>&1 &
+  stopped=$!
+  run_groups+=("$stopped")
+  # The flock wrapper creates this marker immediately before stopping the group.
+  timeout 5 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/to-stop.stopped" ||
+    fail "registration did not reach the queue mutex"
+  enqueue 2; later=$waiter
+  flock -u 7
+  await_output '^2$' "$dir/order"
+  [[ $(ps -o stat= -p "$stopped") == T* ]] || fail "the registration waiter was not stopped"
+  kill -CONT -- "-$stopped"
+  wait "$later" && wait "$stopped" || fail "a registration waiter failed"
+  run_groups=()
+  exec 7>&-
+  echo "fifo-stopped-registration: PASS"
+}
+
+fifo_stopped_admission() {
+  local first second third
+  local -a first_ticket
+  queue_fixture stopped-admission
+  touch "$HEAVY_DIR/PAUSE"
+  instrument_flock
+  STOP_BEFORE_SLOT_LOCK="$dir/stop-before-slot" enqueue 1; first=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+  first_ticket=("$HEAVY_DIR"/queue-batch.lock.ticket.*."$first".*)
+  printf '%s\n' "$first" > "$dir/stop-before-slot"
+  enqueue 2; second=$waiter
+  await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+  flock -u 7
+  rm "$HEAVY_DIR/PAUSE"
+  timeout 5 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/stop-before-slot.stopped" ||
+    fail "the first waiter was not stopped immediately before the slot flock"
+  await_output '^2$' "$dir/order"
+  [[ $(ps -o stat= -p "$first") == T* ]] || fail "the second payload ran only after the first waiter resumed"
+  [ -d "${first_ticket[0]}" ] || fail "the stopped waiter lost its original ticket"
+
+  touch "$HEAVY_DIR/PAUSE"
+  enqueue 3; third=$waiter
+  await_output 'queued 1 of 1 waiting' "$dir/waiter-3"
+  kill -CONT -- "-$first"
+  timeout 3 bash -c 'while [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "$first" ||
+    fail "the first waiter did not resume"
+  rm "$HEAVY_DIR/PAUSE"
+  await_output '^3$' "$dir/order"
+  wait "$first" && wait "$second" && wait "$third" || fail "an admission waiter failed"
+  run_groups=()
+  exec 7>&-
+  [ "$(cat "$dir/order")" = $'2\n1\n3' ] || fail "the resumed waiter did not reclaim its original position"
+  echo "fifo-stopped-admission (SIGSTOP immediately before slot flock): PASS"
+}
+
+fifo_pause_before_ack() {
+  local waiter log="$dir/pause-before-ack.out"
+  local -a ticket
+  queue_fixture pause-before-ack
+  # Hold the ack until PAUSE has been created after the reservation arrives.
+  cat > "$dir/delay-ack" <<'SH'
+read() {
+  builtin read "$@" || return "$?"
+  if [[ ${2:-} == acquired && ! -e "$HEAVY_DIR/pause-injected" ]]; then
+    : > "$HEAVY_DIR/PAUSE"
+    : > "$HEAVY_DIR/pause-injected"
+  fi
+}
+SH
+  BASH_ENV="$dir/delay-ack" setsid "$heavy_bin" bash -c 'echo "payload started"' \
+    7>&- >"$log" 2>&1 &
+  waiter=$!
+  run_groups+=("$waiter")
+  await_output 'queued 1 of 1 waiting' "$log"
+  ticket=("$HEAVY_DIR"/queue-batch.lock.ticket.*."$waiter".*)
+  flock -u 7
+  await_output 'host busy|^payload started$' "$log"
+  [ -e "$HEAVY_DIR/PAUSE" ] || fail "PAUSE was not injected before ack"
+  if grep -q '^payload started$' "$log"; then fail "payload started while PAUSE was set"; fi
+  [ -d "${ticket[0]}" ] || fail "PAUSE removed the original ticket"
+  flock -n 7 || fail "PAUSE left the reservation locked"
+  exec 7>&-
+  rm "$HEAVY_DIR/PAUSE"
+  await_output '^payload started$' "$log"
+  wait "$waiter" || fail "waiter failed after PAUSE was removed"
+  run_groups=()
+  echo "fifo-pause-before-ack: PASS"
+}
+
+fifo_concurrent_admission() {
+  local i entry number seq
+  local -a ticket_order=() waiters=() expected=()
+  export HEAVY_DIR="$dir/admission" HEAVY_BATCH_SLOTS=3 HEAVY_POLL=0.05 HEAVY_PROGRESS=60
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  exec 7>"$HEAVY_DIR/queue-batch.lock"
+  flock 7
+  instrument_flock
+  for ((i = 1; i <= 12; i++)); do
+    PROBE_MUTEX="$dir/probe-$i" RECORD_ADMISSION="$dir/admissions" WAITER_NUMBER=$i \
+      setsid "$heavy_bin" bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/release" \
+      7>&- >"$dir/admit-$i" 2>&1 &
+    waiters[i]=$!
+    run_groups+=("$!")
+  done
+  timeout 8 bash -c 'until [ "$(find "$1" -name "probe-*" | wc -l)" -eq 12 ]; do sleep 0.05; done' bash "$dir" ||
+    fail "all 12 registrants did not contend for the mutex"
+  flock -u 7
+  exec 7>&-
+  # All contenders have registered with PAUSE still set. Derive arrival
+  # order from their tickets, independently of launch and payload timing.
+  for i in "${!waiters[@]}"; do
+    await_output 'queued [0-9]+ of [0-9]+ waiting' "$dir/admit-$i"
+    for entry in "$HEAVY_DIR"/queue-batch.lock.ticket.*."${waiters[i]}".*; do
+      [ -d "$entry" ] || fail "waiter $i has no ticket"
+      seq=${entry#*.lock.ticket.}
+      ticket_order[${seq%%.*}]=$i
+    done
+  done
+  expected=("${ticket_order[@]}")
+  number=${expected[0]}
+  kill -STOP -- "-${waiters[number]}"
+  timeout 3 bash -c 'until [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "${waiters[number]}" ||
+    fail "first ticket did not stop"
+  rm "$HEAVY_DIR/PAUSE"
+  await_output "^${expected[3]}$" "$dir/admissions"
+  [ "$(cat "$dir/admissions")" = "$(printf '%s\n' "${expected[@]:1:3}")" ] ||
+    fail "three free slots were not admitted in runnable ticket order"
+  [[ $(ps -o stat= -p "${waiters[number]}") == T* ]] || fail "head was no longer stopped"
+  kill -CONT -- "-${waiters[number]}"
+  timeout 3 bash -c 'while [[ $(ps -o stat= -p "$1") == T* ]]; do sleep 0.01; done' bash "${waiters[number]}" ||
+    fail "first ticket did not resume"
+  touch "$dir/release"
+  await_output "^${expected[11]}$" "$dir/admissions"
+  for i in "${run_groups[@]}"; do wait "$i" || fail "an admission waiter failed"; done
+  run_groups=()
+  [ "$(cat "$dir/admissions")" = "$(printf '%s\n' "${expected[@]:1:3}" "${expected[0]}" "${expected[@]:4}")" ] ||
+    fail "contended admissions did not follow ticket order after the head resumed"
+  echo "fifo-concurrent-admission (12 contenders, 3 slots, stopped/resumed head): PASS"
+}
+
+paused_legacy_cancel() {
+  local legacy status=0
+  export HEAVY_DIR="$dir/legacy" HEAVY_POLL=0.1
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  if [ -n "${HEAVY_LEGACY_BIN:-}" ]; then
+    setsid "$HEAVY_LEGACY_BIN" true >"$dir/legacy.out" 2>&1 &
+    legacy=$!
+    run_groups+=("$legacy")
+    await_output 'host busy' "$dir/legacy.out"
+  else
+    # Pre-FIFO heavy retained this lock for its whole wait under PAUSE.
+    exec 7>"$HEAVY_DIR/queue-batch.lock"
+    flock 7
+  fi
+  instrument_flock
+  PROBE_MUTEX="$dir/detached-lock-attempt" "$heavy_bin" --detach legacy-cancel touch "$dir/legacy.ran" 7>&- >/dev/null ||
+    fail "could not start the detached waiter"
+  run_groups+=("$(cat "$HEAVY_RUN_DIR/legacy-cancel.pid")")
+  timeout 4 bash -c 'until [ -e "$1" ]; do sleep 0.05; done' bash "$dir/detached-lock-attempt" ||
+    fail "detached waiter did not reach the legacy mutex"
+  timeout 3 "$heavy_bin" --cancel legacy-cancel || fail "cancel blocked behind the legacy mutex during PAUSE"
+  "$heavy_bin" --wait legacy-cancel --max 1 || status=$?
+  [ "$status" -eq 143 ] && [ -e "$HEAVY_DIR/PAUSE" ] && [ ! -e "$dir/legacy.ran" ] ||
+    fail "detached cancellation did not finish cleanly under PAUSE (exit $status)"
+  unset 'run_groups[-1]'
+  if [ -n "${HEAVY_LEGACY_BIN:-}" ]; then
+    kill -KILL -- "-$legacy"
+    wait "$legacy" 2>/dev/null || true
+    unset 'run_groups[-1]'
+  else
+    exec 7>&-
+  fi
+  echo "paused-legacy-cancel: PASS"
+}
+
+pause_with_slow_progress() {
+  local pid released started
+  local HEAVY_DIR="$dir/slow-progress-slots"
+  mkdir "$HEAVY_DIR" "$dir/slow-progress-bin"
+  touch "$HEAVY_DIR/PAUSE"
+  cat > "$dir/slow-progress-bin/awk" <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == /proc/locks ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+else
+  exec "$REAL_AWK" "$@"
+fi
+SH
+  cat > "$dir/slow-progress-bin/setsid" <<'SH'
+#!/usr/bin/env bash
+if [[ ${4:-} == --queue-slot-status ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+  exit
+fi
+exec "$REAL_SETSID" "$@"
+SH
+  chmod +x "$dir/slow-progress-bin/"{awk,setsid}
+  REAL_AWK="$(command -v awk)" REAL_SETSID="$(command -v setsid)" \
+    PATH="$dir/slow-progress-bin:$PATH" PROGRESS_ENTERED="$dir/progress-entered" \
+    HEAVY_POLL=1 HEAVY_PROGRESS=60 setsid "$heavy_bin" bash -c 'echo "$EPOCHREALTIME" > "$1"' bash "$dir/started" \
+    >"$dir/slow-progress.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 6 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/progress-entered" ||
+    fail "waiter did not reach the progress read"
+  [ ! -e "$dir/started" ] || fail "waiter ran despite PAUSE"
+  released=$EPOCHREALTIME
+  rm "$HEAVY_DIR/PAUSE"
+  timeout 10 bash -c 'until [[ -s $1 ]]; do sleep 0.05; done' bash "$dir/started" ||
+    fail "waiter never started after PAUSE removal"
+  read -r started < "$dir/started"
+  awk -v released="$released" -v started="$started" 'BEGIN {
+    elapsed = started - released
+    printf "pause-with-slow-progress: %.3fs after PAUSE removal (limit 5s)\n", elapsed
+    exit !(elapsed >= 0 && elapsed < 5)
+  }' || fail "slow progress blocked admission after PAUSE removal"
+  wait "$pid" || fail "waiter exited unsuccessfully"
+  run_groups=()
+}
+
+queue_reporter_term() {
+  local pid reader status=0
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  instrument_flock
+  mkfifo "$dir/reporter-stderr"
+  setsid bash -c 'cat "$1"; echo EOF' bash "$dir/reporter-stderr" 7>&- >"$dir/reporter.out" &
+  reader=$!
+  run_groups+=("$reader")
+  PROBE_STATUS="$dir/status-entered" HEAVY_PROGRESS=60 setsid "$heavy_bin" true \
+    7>&- 2>"$dir/reporter-stderr" &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 5 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/status-entered" ||
+    fail "waiter did not reach the directory lock"
+  kill -TERM "$pid"
+  wait "$pid" || status=$?
+  unset 'run_groups[-1]'
+  [ "$status" -eq 143 ] || fail "queued waiter exited $status after TERM"
+  exec 7>&-
+  await_output '^EOF$' "$dir/reporter.out"
+  wait "$reader"
+  run_groups=()
+  if grep -q 'estimated queue position' "$dir/reporter.out"; then
+    fail "queue reporter printed after its waiter exited"
+  fi
+  echo "queue-reporter-term: PASS"
+}
+
+queue_reporter_rate() {
+  local pid count
+  mkdir -p "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  HEAVY_POLL=0.1 HEAVY_PROGRESS=1 setsid "$heavy_bin" true >"$dir/rate.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position' "$dir/rate.out"
+  sleep 5.5
+  count=$(grep -c 'estimated queue position' "$dir/rate.out")
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  run_groups=()
+  [ "$count" -ge 6 ] && [ "$count" -le 7 ] ||
+    fail "expected 6–7 queue reports, got $count"
+  echo "queue-reporter-rate ($count reports): PASS"
+}
+
+queue_reporter_lock_timeout() {
+  local status=0
+  mkdir -p "$HEAVY_DIR"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  timeout 8 "$heavy_bin" --queue-slot-status "$HEAVY_DIR" batch 1 7>&- || status=$?
+  exec 7>&-
+  [ "$status" -eq 1 ] || fail "directory lock probe exited $status, expected 1"
+  echo "queue-reporter-lock-timeout: PASS"
+}
+
+queue_free_slot() {
+  local pid
+  # PAUSE keeps an existing, unlocked slot available while the waiter reports.
+  touch "$HEAVY_DIR/PAUSE" "$HEAVY_DIR/batch1"
+  setsid "$heavy_bin" true >"$dir/free-slot.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position: queued 1 of 1 waiting, slots used 0/1' "$dir/free-slot.out"
+  rm "$HEAVY_DIR/PAUSE"
+  wait "$pid" || fail "free-slot waiter exited unsuccessfully"
+  run_groups=()
+  echo "queue-free-slot: PASS"
+}
+
+fifo_poll_cost() {
+  local i mode=$1
+  queue_fixture "poll-$mode"
+  if [ "$mode" = paused ]; then touch "$HEAVY_DIR/PAUSE"; fi
+  export HEAVY_PROGRESS=60
+  for ((i = 1; i <= 32; i++)); do
+    setsid bash -x "$heavy_bin" true 7>&- >"$dir/poll-$i" 2>&1 &
+    run_groups+=("$!")
+  done
+  for ((i = 1; i <= 32; i++)); do
+    await_output '^\[heavy\] estimated queue position' "$dir/poll-$i"
+  done
+  sleep 0.6
+  for ((i = 1; i <= 32; i++)); do
+    [ "$(grep -c '^+ queue_snapshot$' "$dir/poll-$i")" -eq 1 ] ||
+      fail "$mode waiter $i ran extra full ticket scans between progress reports"
+  done
+  for i in "${run_groups[@]}"; do kill -KILL -- "-$i" 2>/dev/null || true; done
+  for i in "${run_groups[@]}"; do wait "$i" 2>/dev/null || true; done
+  run_groups=()
+  exec 7>&-
+  echo "fifo-poll-cost ($mode, 32 waiters): PASS"
 }
 
 playwright_regressions() {
@@ -162,6 +644,23 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
+  fifo-order) fifo_order; exit ;;
+  fifo-stopped-registration) fifo_stopped_registration; exit ;;
+  fifo-stopped-admission) fifo_stopped_admission; exit ;;
+  fifo-pause-before-ack) fifo_pause_before_ack; exit ;;
+  fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
+  paused-legacy-cancel) paused_legacy_cancel; exit ;;
+  pause-with-slow-progress) pause_with_slow_progress; exit ;;
+  queue-reporter-term) queue_reporter_term; exit ;;
+  queue-reporter-rate) queue_reporter_rate; exit ;;
+  queue-reporter-lock-timeout) queue_reporter_lock_timeout; exit ;;
+  queue-free-slot) mkdir "$HEAVY_DIR"; queue_free_slot; exit ;;
+  fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
+  fifo-poll-cost-saturated) fifo_poll_cost saturated; exit ;;
+  fifo-killed-waiter) fifo_killed_waiter; exit ;;
+  shell-test-lanes) shell_test_lanes; exit ;;
+  node-test-lanes) positional_test_lanes node; exit ;;
+  dart-test-lanes) positional_test_lanes dart; exit ;;
   playwright-wrappers|playwright-options) playwright_regressions "$1"; exit ;;
   playwright-last-grep|playwright-versioned) playwright_effective_target "$1"; exit ;;
   cancel-ignoring-term) cancel_ignoring_term; exit ;;
@@ -263,6 +762,8 @@ done
 [ ! -e "$HEAVY_DIR/queue-batch.lock" ] || fail "help used the batch queue"
 rm "$HEAVY_DIR/PAUSE"
 
+queue_free_slot
+
 # Hold the only slot and queue a foreground run ahead of a detached run.
 exec 7>"$HEAVY_DIR/batch1"
 flock 7
@@ -308,8 +809,8 @@ status=0
 "$heavy_bin" npx playwright test example.spec.ts >"$dir/playwright-targeted" 2>&1
 [ -e "$TESTMARK" ] && grep -Eq 'test slot' "$dir/playwright-targeted" || fail "targeted Playwright run missed the test lane"
 
-# FINDING 1: queued cancellation must also stop the blocked flock helper.
-exec 7>"$HEAVY_DIR/queue-batch.lock"
+# FINDING 1: cancelling a queued run releases its place without running the payload.
+exec 7>"$HEAVY_DIR/batch1"
 flock 7
 "$heavy_bin" --detach cancel-queued touch "$dir/cancel-queued.ran" 7>&- >/dev/null
 queued_pid=$(cat "$HEAVY_RUN_DIR/cancel-queued.pid")
@@ -388,7 +889,33 @@ status=0
 unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
+fifo_order
+rm "$dir/order"
+fifo_killed_waiter
+original_path=$PATH
+rm "$dir/order"
+fifo_stopped_registration
+rm "$dir/order"
+export PATH="$original_path"
+fifo_stopped_admission
+rm "$dir/order"
+export PATH="$original_path"
+fifo_pause_before_ack
+fifo_concurrent_admission
+export PATH="$original_path"
+paused_legacy_cancel
+export PATH="$original_path"
+pause_with_slow_progress
+HEAVY_DIR="$dir/reporter-term-slots" queue_reporter_term
+export PATH="$original_path"
+HEAVY_DIR="$dir/reporter-rate-slots" queue_reporter_rate
+HEAVY_DIR="$dir/reporter-lock-slots" queue_reporter_lock_timeout
+fifo_poll_cost paused
+fifo_poll_cost saturated
 default_slots
+shell_test_lanes
+positional_test_lanes node
+positional_test_lanes dart
 playwright_regressions
 playwright_effective_target playwright-last-grep
 playwright_effective_target playwright-versioned

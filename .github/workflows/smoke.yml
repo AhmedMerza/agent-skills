@@ -27,11 +27,14 @@ jobs:
             python3 -m py_compile "$f" || fail=1
           done < <(find scripts skills kimi-skills -name '*.py' -type f)
           exit $fail
+      - name: Test the MR screenshot script
+        run: python3 -I scripts/mr-shots-test.py
       - name: Self-test the waste readers
         run: |
           python3 -I skills/time-doctor/scripts/time_waste.py --self-test
           python3 -I skills/skill-loop/scripts/history.py --self-test
           python3 -I skills/skill-loop/scripts/waste.py --self-test
+          python3 -I skills/before-you-test/scripts/missing_classes.py --self-test
 
   heavy-queue:
     runs-on: ubuntu-latest
@@ -40,3 +43,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test the heavy queue
         run: bash scripts/heavy-test.sh
+
+  host-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the host guard
+        run: bash scripts/host-guard-test.sh

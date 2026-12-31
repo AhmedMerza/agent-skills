@@ -105,7 +105,8 @@ Use when there is no sibling screen to match. Four sites the user picked share t
 - **Controls:** buttons 40–44 (primary CTA up to 52); chips 34–36; inputs 42–48; icon buttons
   36–52 with 17–22px icons; raise touch targets to ≥44 with `(pointer: coarse)`, not by width.
 - **Layout:** content grid 4 columns at 1440, 2–3 at 834, 1–2 at 390, more at ultra-wide (below); KPI tiles ~320–340 × 135–140,
-  four across on desktop, two on phones; 4–5 tiles above the fold on desktop. Phone nav is a
+  four across on desktop; on phones one card with the lead number and the rest in a row
+  ([Key figures](screen-patterns.md#key-figures--the-format-follows-the-question)); 4–5 tiles above the fold on desktop. Phone nav is a
   floating bottom pill (~64–66 high, ~10px from the edges); tablet uses a 60–80px icon rail.
 - **Ultra-wide (≥1920; check at 2560×1440):** a desktop layout designed at 1440 must fill a wide
   screen with content, not margin. The user, 2026-11-19: "in ultra wide screen it becomes a lot of

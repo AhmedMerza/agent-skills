@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""Before/after screenshots in a GitLab MR or GitHub PR description, proven to render.
+
+usage:
+  mr-shots <MR|PR number or URL> --pair BEFORE.png AFTER.png "caption" [--pair ...]
+  mr-shots <MR|PR number or URL> --check
+
+The first form refuses a pair whose sizes differ, uploads, writes a before/after table
+between <!-- mr-shots:start --> and <!-- mr-shots:end --> (the rest of the description is
+kept), then checks the RENDERED description. --check only runs that check (on the block and
+any upload outside it, or on every image when there is no block). Exit 1 = do not call the
+screenshots verified. Passing is half of "verified": also open every image and compare
+each pair.
+
+GitHub has no upload API, so images are committed to the repo's `mr-shots-assets` branch
+and linked by commit.
+
+CAPTURE (both sides the same way, or the pair shows differences that are not the change):
+  - Build before and after with the same pipeline: same machine or container, same fonts,
+    theme, locale, data and build mode.
+  - Fixed viewport and device scale factor for both.
+  - Wait: `await document.fonts.ready`, then assert `document.fonts.check('<weight> 16px "<family>"')`
+    for EVERY weight the screen uses (a missing weight renders as one weight, silently).
+  - Network idle, and animations finished or disabled.
+  - Crop both to the changed element, with the same box. A small dialog in a full desktop
+    frame is unreadable once shrunk. Playwright: `locator.screenshot({animations:'disabled'})`,
+    then keep the two sizes equal. Flutter: golden tests with real fonts loaded.
+"""
+import collections
+import hashlib
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import urllib.parse
+import zlib
+from html.parser import HTMLParser
+
+START, END = '<!-- mr-shots:start -->', '<!-- mr-shots:end -->'
+BLOCK = re.compile(rf'^{START}[ \t\r]*$.*?^{END}[ \t\r]*$', re.M | re.S)
+ASSETS = 'mr-shots-assets'
+DECODER = json.JSONDecoder(strict=False)
+
+
+class Fail(Exception):
+    pass
+
+
+# ---------- images ----------
+
+def png(path):
+    """(width, height, dominant_rgb or None, dominant_share). PNG only: screenshots are PNG."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise Fail(f'{path}: not a PNG')
+    w, h, depth, ctype, _, _, interlace = struct.unpack('>IIBBBBB', data[16:29])
+    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(ctype)
+    if depth != 8 or interlace or not bpp:
+        return w, h, None, 0.0
+    idat, palette, pos = b'', b'', 8
+    while pos < len(data):
+        n, kind = struct.unpack('>I4s', data[pos:pos + 8])
+        if kind == b'IDAT':
+            idat += data[pos + 8:pos + 8 + n]
+        elif kind == b'PLTE':
+            palette = data[pos + 8:pos + 8 + n]
+        pos += n + 12
+    raw, stride = zlib.decompress(idat), w * bpp
+    prev, seen = bytearray(stride), collections.Counter()
+    for y in range(h):
+        at = y * (stride + 1)
+        kind, row = raw[at], bytearray(raw[at + 1:at + 1 + stride])
+        if kind:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                if kind == 1:
+                    p = a
+                elif kind == 2:
+                    p = b
+                elif kind == 3:
+                    p = (a + b) >> 1
+                else:
+                    c = prev[i - bpp] if i >= bpp else 0
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                row[i] = (row[i] + p) & 255
+        prev = row
+        seen.update(bytes(row[i:i + bpp]) for i in range(0, stride, bpp * 2))  # every 2nd pixel
+    px, n = seen.most_common(1)[0]
+    if ctype == 3:
+        rgb = palette[px[0] * 3:px[0] * 3 + 3]
+    else:
+        rgb = px[:3] if bpp >= 3 else px[:1] * 3
+    return w, h, tuple(rgb), n / sum(seen.values())
+
+
+def check_pairs(pairs):
+    """Refuse mismatched sizes; warn about the rest. Returns [(before, after, caption, width, height)]."""
+    out = []
+    for before, after, caption in pairs:
+        a, b = png(before), png(after)
+        if a[:2] != b[:2]:
+            raise Fail(f'size mismatch: {before} is {a[0]}x{a[1]}, {after} is {b[0]}x{b[1]}. '
+                       'Capture both with the same viewport and crop box.')
+        for path, img in ((before, a), (after, b)):
+            if img[3] > 0.85:
+                print(f'WARNING {path}: {img[3]:.0%} is one colour. Crop to the changed element.', file=sys.stderr)
+        if a[2] and b[2] and min(a[3], b[3]) > 0.2 and max(abs(x - y) for x, y in zip(a[2], b[2])) > 2:
+            print(f'WARNING "{caption}": background {a[2]} before, {b[2]} after. Unless that is the change, '
+                  'the two were captured in different environments.', file=sys.stderr)
+        out.append((before, after, caption, a[0], a[1]))
+    return out
+
+
+# ---------- description ----------
+
+def table(rows, gitlab):
+    """rows: [(before_md, after_md, caption, width, height)]. Phones sit side by side, wide shots stack."""
+    parts = []
+    for before, after, caption, w, h in rows:
+        caption = ' '.join(caption.split()).replace('|', '\\|')
+        phone = h > w * 1.3
+        if gitlab:
+            size = '{width=%d}' % min(w, 340 if phone else 720)
+            before, after = before + size, after + size
+        if phone:
+            parts.append(f'**{caption}**\n\n| Before | After |\n|---|---|\n| {before} | {after} |')
+        else:
+            parts.append(f'**{caption}**\n\n| Before |\n|---|\n| {before} |\n\n| After |\n|---|\n| {after} |')
+    return '\n\n'.join(parts)
+
+
+def put_block(description, body):
+    block = f'{START}\n{body}\n{END}'
+    if BLOCK.search(description):
+        return BLOCK.sub(lambda _: block, description, count=1)
+    if re.search(rf'^({START}|{END})[ \t\r]*$', description, re.M):
+        raise Fail('the description has only one of the two mr-shots markers; fix it by hand first')
+    return f'{description.rstrip()}\n\n{block}\n'.lstrip('\n')
+
+
+def image_urls(description):
+    """Images in the mr-shots block, plus any upload-looking image outside it (a leftover broken
+    screenshot must not pass). Without a block, every image. Code is not an image."""
+    def urls(text):
+        text = re.sub(r'^(```|~~~).*?^\1[^\n]*$|`[^`\n]*`', '', text, flags=re.M | re.S)
+        return [m.group(1) or m.group(2) for m in
+                re.finditer(r'!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc=["\']([^"\']+)', text)]
+
+    found = BLOCK.search(description)
+    if not found:
+        return urls(description)
+    rest = description[:found.start()] + '\n' + description[found.end():]
+    return urls(found.group(0)) + [u for u in urls(rest) if '/uploads/' in u or '/user-attachments/' in u]
+
+
+class Imgs(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.imgs = []
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'img':
+            self.imgs.append({k: v or '' for k, v in attrs})
+
+
+def verify_html(urls, html, gitlab, repo=''):
+    """Every URL must have its own rendered <img> that the forge recognises as an upload."""
+    if not urls:
+        return ['no images to check']
+    left, errors = Imgs(html).imgs, []
+    for url in urls:
+        asset = re.fullmatch(r'https://github\.com/(?:user-attachments/)?assets/(?:\d+/)?([0-9a-f-]{36})', url)
+        for img in left:
+            srcs = [img.get(k, '') for k in ('data-canonical-src', 'data-src', 'src')]
+            if url in srcs or (asset and not gitlab and any(asset.group(1) in s for s in srcs)):
+                break
+        else:
+            errors.append(f'{url}: not rendered as an image')
+            continue
+        left.remove(img)
+        if gitlab:
+            if 'gfm' not in img.get('class', '').split() or not img.get('data-canonical-src', '').startswith('/uploads/'):
+                errors.append(f'{url}: GitLab did not recognise it as an upload (no gfm class / data-canonical-src). '
+                              'Use the upload API\'s `markdown` (/uploads/<secret>/<file>), never a typed path.')
+        elif not (asset or re.fullmatch(
+                rf'https://github\.com/{re.escape(repo)}/(?:blob|raw)/[0-9a-f]{{40}}/[^?]+(?:\?raw=true)?', url, re.I)):
+            errors.append(f'{url}: not an upload to {repo} (a github.com attachment, or a file linked by commit)')
+    return errors
+
+
+def is_image(data):
+    return data.startswith((b'\x89PNG', b'\xff\xd8', b'GIF8')) or (data[:4] == b'RIFF' and data[8:12] == b'WEBP')
+
+
+# ---------- forges ----------
+
+def run(cmd, data=None, env=None):
+    p = subprocess.run(cmd, input=data, capture_output=True, env=env and dict(os.environ, **env))
+    if p.returncode:
+        err = (p.stderr or p.stdout).decode(errors='replace').strip()[:400]
+        raise Fail(f'{" ".join(cmd[:4])} ... failed: {err}')
+    return p.stdout
+
+
+def js(cmd, body=None, env=None):
+    if body is not None:
+        cmd = cmd + ['--input', '-', '-H', 'Content-Type: application/json']
+    return DECODER.decode(run(cmd, None if body is None else json.dumps(body).encode(), env).decode())
+
+
+def resolve(ref):
+    """Number or URL -> web URL. A number means the MR/PR of the repo we're standing in."""
+    if '://' in ref:
+        return ref
+    n = ref.lstrip('!#')
+    remotes = run(['git', 'remote', '-v']).decode()
+    if 'github.com' in remotes:
+        return js(['gh', 'pr', 'view', n, '--json', 'url'])['url']
+    return js(['glab', 'mr', 'view', n, '-F', 'json'])['web_url']
+
+
+class GitLab:
+    gitlab = True
+
+    def __init__(self, url):
+        m = re.match(r'(https?)://([^/]+)/(.+?)/-/merge_requests/(\d+)', url)
+        if not m:
+            raise Fail(f'not a merge request URL: {url}')
+        self.scheme, self.host, path, self.iid = m.groups()
+        self.project = 'projects/' + urllib.parse.quote(path, safe='')
+        self.mr = f'{self.project}/merge_requests/{self.iid}'
+        self.repo = path
+
+        # glab's --hostname rejects host:port, GITLAB_HOST takes it.
+        self.env = {'GITLAB_HOST': self.host}
+
+    def api(self, path, *args, body=None):
+        return js(['glab', 'api', path, *args], body, self.env)
+
+    def read(self):
+        d = self.api(self.mr + '?render_html=true')
+        self.pid = d['target_project_id']
+        return d.get('description') or '', d.get('description_html') or ''
+
+    def write(self, description):
+        self.api(self.mr, '-X', 'PUT', body={'description': description})
+
+    def upload(self, path):
+        env = dict(self.env, GITLAB_PROJECT=str(self.pid),
+                   GITLAB_SCHEME=os.environ.get('GITLAB_SCHEME', self.scheme))
+        helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'gitlab-mr-images.sh')
+        return run([helper, 'upload', path], env=env).decode().strip()
+
+    def fetch(self, url):
+        m = re.fullmatch(r'/uploads/([0-9a-f]{32})/([^/]+)', url)
+        return run(['glab', 'api', f'{self.project}/uploads/{m.group(1)}/{m.group(2)}'], env=self.env)
+
+
+class GitHub:
+    gitlab = False
+
+    def __init__(self, url):
+        m = re.match(r'https://github\.com/([^/]+/[^/]+)/pull/(\d+)', url)
+        if not m:
+            raise Fail(f'not a pull request URL: {url}')
+        self.repo, self.number = m.groups()
+        self.pr = f'repos/{self.repo}/pulls/{self.number}'
+
+    def read(self):
+        d = js(['gh', 'api', self.pr, '-H', 'Accept: application/vnd.github.full+json'])
+        return d.get('body') or '', d.get('body_html') or ''
+
+    def write(self, description):
+        js(['gh', 'api', self.pr, '-X', 'PATCH'], {'body': description})
+
+    def upload(self, path):
+        import base64
+        with open(path, 'rb') as f:
+            data = f.read()
+        name = f'{self.number}/{hashlib.sha1(data).hexdigest()[:16]}.png'
+        contents = f'repos/{self.repo}/contents/{name}'
+        try:
+            run(['gh', 'api', f'repos/{self.repo}/git/ref/heads/{ASSETS}'])
+        except Fail as e:
+            if '404' not in str(e):
+                raise
+            base = js(['gh', 'api', f'repos/{self.repo}'])['default_branch']
+            sha = js(['gh', 'api', f'repos/{self.repo}/git/ref/heads/{base}'])['object']['sha']
+            js(['gh', 'api', f'repos/{self.repo}/git/refs'], {'ref': f'refs/heads/{ASSETS}', 'sha': sha})
+        try:  # same bytes already there: link the branch head, which holds them
+            run(['gh', 'api', f'{contents}?ref={ASSETS}'])
+            sha = js(['gh', 'api', f'repos/{self.repo}/git/ref/heads/{ASSETS}'])['object']['sha']
+        except Fail as e:
+            if '404' not in str(e):
+                raise
+            sha = js(['gh', 'api', contents, '-X', 'PUT'], {
+                'message': f'screenshot for #{self.number} [skip ci]', 'branch': ASSETS,
+                'content': base64.b64encode(data).decode()})['commit']['sha']
+        return f'![{os.path.basename(path)}](https://github.com/{self.repo}/blob/{sha}/{name}?raw=true)'
+
+    def fetch(self, url):
+        m = re.match(rf'https://github\.com/{re.escape(self.repo)}/(?:blob|raw)/([0-9a-f]{{40}})/([^?]+)', url, re.I)
+        if m:
+            return run(['gh', 'api', f'repos/{self.repo}/contents/{m.group(2)}?ref={m.group(1)}',
+                        '-H', 'Accept: application/vnd.github.raw'])
+        # An attachment: the rendered HTML carries a signed URL that serves it.
+        uuid = url.rsplit('/', 1)[-1]
+        for img in Imgs(self.read()[1]).imgs:
+            if uuid in img.get('src', ''):
+                return run(['curl', '-sfL', img['src']])
+        raise Fail('no signed URL in the rendered description')
+
+
+def verify(forge):
+    description, html = forge.read()
+    urls = image_urls(description)
+    errors = verify_html(urls, html, forge.gitlab, forge.repo)
+    bad = {e.split(': ', 1)[0] for e in errors}
+    for url in urls:
+        if url in bad:
+            continue
+        try:
+            if not is_image(forge.fetch(url)):
+                errors.append(f'{url}: the URL does not answer with an image')
+        except Fail as e:
+            errors.append(f'{url}: cannot fetch ({e})')
+    if errors:
+        raise Fail('screenshots do NOT render correctly:\n  ' + '\n  '.join(errors))
+    print(f'ok: {len(urls)} images render. Now open each one and compare every pair.')
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help'):
+        print(__doc__)
+        return 0 if argv else 2
+    ref, rest, pairs, check = argv[0], argv[1:], [], False
+    while rest:
+        if rest[0] == '--pair' and len(rest) >= 4:
+            pairs.append(tuple(rest[1:4]))
+            rest = rest[4:]
+        elif rest[0] == '--check':
+            check, rest = True, rest[1:]
+        else:
+            raise Fail(f'bad arguments at {rest[0]!r}; see --help')
+    if check == bool(pairs):
+        raise Fail('give either --pair (one or more) or --check')
+    checked = check_pairs(pairs)  # before anything is uploaded
+    url = resolve(ref)
+    forge = (GitHub if url.startswith('https://github.com/') else GitLab)(url)
+    if checked:
+        forge.read()
+        rows = [(forge.upload(b), forge.upload(a), c, w, h) for b, a, c, w, h in checked]
+        # Read again: someone may have edited the description while we uploaded.
+        forge.write(put_block(forge.read()[0], table(rows, forge.gitlab)))
+    verify(forge)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (Fail, OSError) as e:
+        print(f'mr-shots: {e}', file=sys.stderr)
+        sys.exit(1)

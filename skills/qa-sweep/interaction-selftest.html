@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>interaction-probe selftest</title>
+<style>header{position:fixed;inset:0 0 auto;height:60px;background:#ddd}main{padding-top:80px}.gap{height:1500px}</style>
+<header>sticky</header>
+<main>
+<input id="search"><table><tbody id="rows"></tbody></table>
+<div class="gap"></div>
+<form novalidate><input id="name" name="name" required><input id="phone" name="phone" required><button id="save">Save</button></form>
+<div class="gap"></div>
+</main>
+<script>
+const mode = new URLSearchParams(location.search).get('mode')
+const busy = ms => { const end = performance.now() + ms; while (performance.now() < end); }
+const pause = () => new Promise(r => setTimeout(r))
+const draw = () => { rows.innerHTML = '<tr><td>row</td></tr>'.repeat(20) }
+search.oninput = async () => {
+  if (mode === 'skeleton') rows.innerHTML = '<tr><td>loading</td></tr>'
+  await (await fetch('interaction-selftest.html?rows' + (mode === 'skeleton' ? '&wait' : ''))).text()
+  if (mode === 'freeze') busy(900)                                            // one long task
+  if (mode === 'slow' || mode === 'skeleton') for (let i = 0; i < 50; i++) { busy(30); await pause() } // no long task, still late
+  draw()
+}
+document.forms[0].onsubmit = e => {
+  e.preventDefault()
+  const wrong = [...e.target.querySelectorAll('input')].filter(i => !i.value)
+  wrong.forEach(i => i.setAttribute('aria-invalid', 'true'))
+  if (mode === 'good') { wrong[0].focus({ preventScroll: true }); wrong[0].scrollIntoView({ block: 'center' }) }
+  if (mode === 'covered') { wrong[0].focus({ preventScroll: true }); scrollTo(0, wrong[0].getBoundingClientRect().top + scrollY - 20) }
+}
+</script>

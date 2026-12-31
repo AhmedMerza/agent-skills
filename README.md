@@ -35,6 +35,7 @@ My personal collection of agent skills, synced across machines — works with [C
 | `qa-sweep` | Drives the running app in a real browser to find what's broken. Reports, never fixes. |
 | `persona-walkthrough` | Blind persona subagents (new customer, artist, admin…) use the app cold on an emulator and report where they get lost, how it feels, and why — each finding with a code-verified fix. |
 | `ready-check` | Judges a whole app, not a change: lists every job each role does (from the old system, records and complaints), finds what's missing, then works full shifts and awkward sequences before real users do. |
+| `before-you-test` | Before a person does a real test with a device, an outside company's system or a one-time code: compares the build with the vendor's guide, scans it for missing parts, says what never ran and what can't be undone. |
 | `ponytail` | Lazy-senior-dev discipline — YAGNI, reuse first. Put its ladder in `CLAUDE.md` to make it always-on; as a skill it rarely auto-fires. |
 | `ui-audit` | Technical UI checks (a11y, perf, theming, responsive) → scored report. |
 | `break-ui` | Feed a component realistic worst-case data (long en/ar names, missing prices, huge counts) and report what breaks. |
@@ -84,7 +85,9 @@ The pipeline above is documentation, so it does not by itself make an agent choo
 
 ## Host load protection
 
-`scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, pauses new heavy slots when 5-min load stays above 100, then lowers the `limit` of the heavy runner lanes in `~/.gitlab-runner/config.toml` (never below 1, never pauses a runner; hash-guarded, backed up) and restores them one per run below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
+`scripts/mr-shots <MR> --pair before.png after.png "caption"` (or `--check`) — before/after screenshots in a GitLab MR or GitHub PR description: refuses mismatched sizes, uploads, writes a marked before/after table and fails unless the rendered page recognises every image. Test: `scripts/mr-shots-test.py`.
+
+`scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, counts runs with 5-min load above HIGH (100 by default), resets the count below LOW (60 by default), pauses new heavy slots at two high runs, then lowers the `limit` of the heavy runner lanes in `~/.gitlab-runner/config.toml` (never below 1, never pauses a runner; hash-guarded, backed up) and restores them one per run below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
 
 ## Commands
 

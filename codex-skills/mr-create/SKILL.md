@@ -18,7 +18,7 @@ Collect:
 3. Run relevant checks (tests/lint/typecheck).
 4. Commit using Conventional Commit format.
 5. Push to the verified source remote under the current user's write permissions.
-6. For any user-visible UI diff, capture before and after screenshots of each affected screen/state. For a new screen, label the previous entry point or absence as before. Upload or commit images, embed them in the MR description, and verify they render for reviewers. Local paths and private artifact links do not count. If blocked, create only a draft explaining which images are missing; never mark it ready or merge it without them. Refresh images after later UI changes.
+6. For any user-visible UI diff, capture before and after screenshots of each affected screen/state, both in the same environment (same build pipeline, fonts, viewport and scale) and cropped to the change. For a new screen, label the previous entry point or absence as before. Once the MR exists, add them with `~/agent-skills/scripts/mr-shots <number> --pair before.png after.png "caption"` (recipe in `--help`); never type image paths. "Verified" means its render check passed (`mr-shots <number> --check` after later edits) AND you opened every image and compared each pair; API byte downloads do not count. Local paths and private artifact links do not count. If blocked, create only a draft explaining which images are missing; never mark it ready or merge it without them. Refresh images after later UI changes.
 7. Create MR to upstream with explicit repo/branch values.
 
 ## Validate MR

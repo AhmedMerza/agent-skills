@@ -328,7 +328,10 @@ fact the page shows.
 - **Text where a device fits**: a quantity with a target shown as a bare number (no meter), an
   ordered status shown as a word (no stepper), paid/owed as two numbers (no split well), a deadline
   as a raw timestamp (no words-for-time), a share-of-whole as a totals table
-- **Numbers without a comparison**: a figure with no target, previous period, par or total beside it
+- **Numbers without the comparison their reader needs**: a lead figure, or an unusual one, with no
+  target, usual level, par or total beside it. A normal secondary figure with no note is correct, not a
+  finding (ui-polish [screen-patterns](../ui-polish/reference/screen-patterns.md#key-figures--the-format-follows-the-question)).
+  Also flag an unfinished day compared with a finished one, and the same total shown twice
 - **Severity computed in the client**: hard-coded thresholds (`qty < 5 ? 'red'`) instead of a
   server `severity` enum — flag file:line
 - **Text-wall tables**: more than 7 columns, an ID as the first column, cells that are all plain
@@ -353,7 +356,8 @@ sends it) — same columns as ui-polish's Suggest mode, so the fix list is direc
 
 **Score**: 0=Wall of text and tables, 1=A few pills on a text page, 2=Main question answered
 visually but details are text, 3=Most facts are devices with comparisons, 4=The first screenful
-answers the page's question at a glance, every number has its comparison and opens its members.
+answers the page's question at a glance, every number that needs a comparison has a fair
+one, and every number opens its members.
 A page with any dead-end number scores at most 2.
 
 ## What NOT to Audit
