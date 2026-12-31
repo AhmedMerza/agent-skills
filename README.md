@@ -88,13 +88,24 @@ The pipeline above is documentation, so it does not by itself make an agent choo
 
 #### Host guard
 
-Run `scripts/host-guard.sh` every minute with the runner's `GITLAB_HOST` set in cron. The guard checks available GiB separately on `/` and `/kingston`. Each filesystem warns below 60, blocks new jobs below 30 and clears its hold at 40 or more. Both back the same runner pool. Protected runners #6, #7 and #8 join the hold only at 10 GiB or less. The guard respects `HOST_GUARD_KEEP` when pausing or lowering limits.
+Run `scripts/host-guard.sh` every minute with the runner's `GITLAB_HOST` set in cron. The guard checks available GiB separately on `/` and `/kingston`. Each filesystem warns below 60 and clears that warning at 65. It blocks new jobs below 30 and clears its hold at 40 or more. Both filesystems back the same runner pool. Protected runners #6, #7 and #8 join the hold only at 10 GiB or less. An unreadable filesystem retains its own previous hold and raises an alert. `HOST_GUARD_KEEP` continues to exclude the listed runners from new pauses and limit cuts.
 
-Recovery starts on the first eligible sample after disk holds clear. The provisional pressure gates are load1 below `HOST_GUARD_LOW` (default 60) and both CPU and I/O PSI `some avg10` at or below 40%. An unreadable disk or PSI sample defers recovery. The guard resumes at most one runner per minute in this order: #17, #19, #15, #11, #12, #1, #3, #4, #5, #13, #14, then #6, #7, #8 if paused. A guarded pause records the owner and filesystem reason in `state.json`. The guard leaves pre-paused runners alone and drops ownership when it observes an external unpause. GitLab exposes one pause flag, so an operator changing it between the guard's check and write, or setting an already paused runner to paused, can race the guard. A successful API write followed by an interrupted state write can also leave a pause for the operator to reconcile.
+Runner recovery starts on the first healthy pressure sample once disk holds clear. The guard resumes up to one runner per minute in this order: #17, #19, #15, #11, #12, #1, #3, #4, #5, #13, #14, then #6, #7, #8. It alerts on an unavailable runner and attempts the next one. It records guard ownership and filesystem reasons in `state.json` before pausing a runner. This allows recovery even if GitLab applied the pause but the response was lost. The guard leaves pre-paused runners alone and drops ownership when it observes an external unpause. GitLab exposes one pause flag, so an operator changing it between the guard's check and write can race the guard.
 
-Sustained high load still pauses new local heavy slots and lowers configured runner limits with the existing five-minute escalation spacing, backups and config hash check. Limits recover one per run, after runner resumes, with queue-based prioritization. The guard reports long-running dev servers and leaves existing jobs running.
+Runner resumes and limit restores use the following provisional current-pressure settings:
 
-Each run appends a sample to `~/.local/state/host-guard/pressure.jsonl` with `ts`, `fs`, `load1`, `psi_cpu10` and `psi_io10`. Unreadable measurements appear as JSON `null`. `guard.log` records runner actions and alerts. To disable the guard, create `~/.local/state/host-guard/DISABLED`.
+| Environment variable | Default |
+|---|---|
+| `HOST_GUARD_IDLE_MIN` | CPU idle ≥20% |
+| `HOST_GUARD_IDLE_BRAKE` | CPU idle <15% steps the last limit increase back |
+| `HOST_GUARD_MEM_MIN_GIB` | MemAvailable ≥80 GiB, with a step back below that floor |
+| `HOST_GUARD_PSI_MAX` | CPU and I/O PSI `some avg10` and I/O `some avg60` ≤40% |
+| `HOST_GUARD_CPU_PSI60_MAX` | CPU PSI `some avg60` <30% |
+| `HOST_GUARD_RAMP_SECONDS` | 180 seconds of healthy pressure before each limit restore |
+
+Limit restores keep their queue-based prioritization and the config hash check. The guard pauses new local heavy slots after five minutes of sustained high load and lowers limits after ten and fifteen minutes. It keeps the accrued high time through the band until load drops under LOW with healthy PSI or the last high expires. Local heavy slots reopen after five minutes of low load and healthy PSI once disk holds clear. The guard recognizes its local marker by the exact `host-guard` line. If it cannot save ownership, it can still hold local heavy slots and alert while deferring new runner pauses.
+
+Each run attempts to append a sample to `~/.local/state/host-guard/pressure.jsonl` with `ts`, `fs`, `load1`, `psi_cpu10` and `psi_io10`. Unreadable measurements appear as JSON `null`. `guard.log` records runner actions and alerts. The guard atomically replaces state and quarantines invalid state for inspection. To disable it, create `~/.local/state/host-guard/DISABLED`.
 
 ## Commands
 

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from textwrap import indent
 
 GUARD = Path(sys.argv.pop(1)).resolve()
 BAHRAIN = datetime.timezone(datetime.timedelta(hours=3))
@@ -23,9 +24,16 @@ if args[0] == '-X':
     assert field in ('paused=true', 'paused=false')
     runner = endpoint.split('/')[-1]
     paused = field == 'paused=true'
+    if (directory / f'fail-put-{runner}').exists():
+        sys.exit(1)
     (directory / runner).write_text(json.dumps(paused))
     with (directory / 'puts').open('a') as f:
         f.write(f'{runner} {paused}\\n')
+    if paused and (directory / f'lose-reply-{runner}').exists():
+        state_path = pathlib.Path(os.environ['HOST_GUARD_STATE_DIR']) / 'state.json'
+        owners = json.loads(state_path.read_text())['runner_pauses']
+        (directory / f'journaled-{runner}').write_text(json.dumps(runner in owners))
+        sys.exit(1)
     print('{}')
 else:
     endpoint, = args
@@ -68,22 +76,40 @@ class DiskGuardTest(unittest.TestCase):
         }
         (self.root / 'config.toml').write_text('# No load limits needed for these scenarios\n')
 
-    def sample(self, minute, root=155, kingston=99, load1=25, load5=285, cpu=10, io=5):
+    def sample(self, minute, root=155, kingston=99, load1=25, load5=285, cpu=10, io=5, idle=50, mem=120, cpu60=10, io60=5, check=True):
         when = datetime.datetime(2026, 12, 31, minute // 60, minute % 60, tzinfo=BAHRAIN)
         for name, value in [('cpu', cpu), ('io', io)]:
             path = self.root / 'proc-pressure' / name
             if value is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_text(f'some avg10={value} avg60=99.99 avg300=99.99 total=123\n'
+                path.write_text(f'some avg10={value} avg60={cpu60 if name == "cpu" else io60} avg300=99.99 total=123\n'
                                 'full avg10=0.00 avg60=0.00 avg300=6.00 total=123\n')
-        subprocess.run([GUARD], check=True, env=self.env | {
+        sample_env = self.env | {
+            'HOST_GUARD_CPU_IDLE': str(idle),
+            'HOST_GUARD_MEM_AVAILABLE_GB': str(mem),
             'HOST_GUARD_NOW': str(int(when.timestamp())),
             'HOST_GUARD_LOAD': str(load5),
             'HOST_GUARD_LOAD1': str(load1),
-            'HOST_GUARD_DISK_FREE_GB': str(root),
-            'HOST_GUARD_KINGSTON_FREE_GB': str(kingston),
-        })
+        }
+        if root is not None:
+            sample_env['HOST_GUARD_DISK_FREE_GB'] = str(root)
+        if kingston is not None:
+            sample_env['HOST_GUARD_KINGSTON_FREE_GB'] = str(kingston)
+        return subprocess.run([GUARD], check=check, capture_output=not check, text=True, env=sample_env)
+
+    def shim_guard_python(self, patch):
+        shim = self.root / 'bin/python3'
+        shim.write_text(
+            "#!/usr/bin/python3\n"
+            "import errno, os, sys, tempfile\n"
+            "if sys.argv[1:3] == ['-I', '-']:\n"
+            + indent(patch, '    ') + "\n"
+            "    exec(compile(sys.stdin.read(), '<host-guard>', 'exec'))\n"
+            "else:\n"
+            "    os.execv('/usr/bin/python3', ['/usr/bin/python3', *sys.argv[1:]])\n"
+        )
+        shim.chmod(0o755)
 
     def runner_state(self, runner, paused):
         (self.root / f'runners/{runner}').write_text(json.dumps(paused))
@@ -164,7 +190,7 @@ class DiskGuardTest(unittest.TestCase):
 
     def test_current_pressure_gates_resume(self):
         self.sample(1, kingston=29)
-        self.sample(2, load1=151)
+        self.sample(2, load1=151, idle=5)
         self.sample(3, cpu=41)
         self.sample(4, io=41)
         self.sample(5, io=None)
@@ -215,6 +241,151 @@ class DiskGuardTest(unittest.TestCase):
         self.sample(1)
         self.assertEqual(self.writes(), [(4, False)])
         self.assertEqual(self.state()['runner_pauses'], {})
+
+
+    def test_lost_pause_reply_keeps_ownership(self):
+        (self.root / 'runners/lose-reply-17').touch()
+        self.sample(1, root=29)
+        self.assertEqual((self.root / 'runners/journaled-17').read_text(), 'true')
+        self.assertIn('17', self.state()['runner_pauses'])
+        self.sample(2)
+        self.assertEqual(self.writes()[-1], (17, False))
+
+    def test_stuck_runner_skipped_and_limit_restored(self):
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'state.json').write_text(json.dumps({
+            'paused': [17, 19, 15], 'limits': {'13': 6},
+        }))
+        cfg = self.root / 'config.toml'
+        cfg.write_text('[[runners]]\n  id = 13\n  limit = 2\n')
+        for runner in [17, 19, 15]:
+            self.runner_state(runner, True)
+        (self.root / 'runners/fail-17').touch()
+        (self.root / 'runners/fail-put-19').touch()
+        for minute in range(1, 5):
+            self.sample(minute)
+        self.assertEqual(self.writes(), [(15, False)])
+        self.assertIn('limit = 6', cfg.read_text())
+        alert = (self.root / 'alert').read_text()
+        for runner in [17, 19]:
+            self.assertEqual(alert.count(f'runner {runner}: resume stuck'), 1)
+
+    def test_pressure_ramp_and_step_back_with_elevated_load(self):
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'state.json').write_text(json.dumps({'paused': [17], 'limits': {'13': 6}}))
+        self.runner_state(17, True)
+        cfg = self.root / 'config.toml'
+        cfg.write_text('[[runners]]\n  id = 13\n  limit = 2\n')
+        self.sample(1, idle=19, load1=85, load5=98)
+        self.sample(2, cpu60=30, load1=85, load5=98)
+        self.sample(3, io60=41, load1=85, load5=98)
+        self.assertEqual(self.writes(), [])
+        self.sample(4, idle=20, load1=85, load5=98)
+        self.assertEqual(self.writes(), [(17, False)])
+        for minute in [5, 6]:
+            self.sample(minute, load1=95, load5=98)
+            self.assertIn('limit = 2', cfg.read_text())
+        self.sample(7, load1=95, load5=98)
+        self.assertIn('limit = 6', cfg.read_text())
+        self.sample(8, load1=95, load5=98, mem=79)
+        self.assertIn('limit = 2', cfg.read_text())
+        for minute in range(9, 13):
+            self.sample(minute, load1=95, load5=98)
+        self.assertIn('limit = 6', cfg.read_text())
+        self.sample(13, load1=95, load5=98, idle=14)
+        self.assertIn('limit = 2', cfg.read_text())
+
+    def test_failed_telemetry_and_state_write_do_not_prevent_local_pause(self):
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'pressure.jsonl').symlink_to('/dev/full')
+        (state / 'guard.log').symlink_to('/dev/full')
+        # Inject ENOSPC at the state's atomic write without filling a real filesystem.
+        self.shim_guard_python("""def no_space(*args, **kwargs):
+    raise OSError(errno.ENOSPC, 'injected state ENOSPC')
+tempfile.mkstemp = no_space""")
+        result = self.sample(1, root=29, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'heavy/PAUSE').read_text(), 'host-guard\n')
+        self.assertIn('cannot save state', (self.root / 'alert').read_text())
+        self.assertEqual(self.writes(), [], 'an unjournaled runner must never be paused')
+
+    def test_full_telemetry_does_not_prevent_owned_disk_pause(self):
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'pressure.jsonl').symlink_to('/dev/full')
+        result = self.sample(1, root=29, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn((17, True), self.writes())
+        self.assertIn('17', self.state()['runner_pauses'])
+
+    def test_corrupt_state_is_quarantined_without_claiming_pause(self):
+        state = self.root / 'state'
+        state.mkdir()
+        (state / 'state.json').write_text('{"runner_pauses":')
+        self.runner_state(17, True)
+        result = self.sample(1, root=29, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p.read_text() for p in state.glob('state.json.bad-*')], ['{"runner_pauses":'])
+        self.assertNotIn('17', self.state()['runner_pauses'])
+        self.assertIn('invalid state', (self.root / 'alert').read_text())
+
+    def test_unreadable_mount_does_not_block_other_recovery(self):
+        self.shim_guard_python("""original_ismount = os.path.ismount
+os.path.ismount = lambda path: path != '/kingston' and original_ismount(path)""")
+        self.sample(1, root=29, load5=10)
+        for minute in range(2, 8):
+            self.sample(minute, kingston=None, load5=10)
+        self.assertEqual(self.writes()[-6:], [(r, False) for r in ORDER[:6]])
+        self.assertFalse((self.root / 'heavy/PAUSE').exists())
+        self.assertIn('disk reading unavailable: /kingston', (self.root / 'alert').read_text())
+        self.sample(8, kingston=29, load5=10)
+        self.sample(9, kingston=None, load5=10)
+        self.assertTrue(self.state()['disk_rules']['/kingston']['low'])
+        self.assertTrue((self.root / 'heavy/PAUSE').exists())
+
+    def test_heavy_release_cadence_and_high_reset(self):
+        self.sample(1, load1=150, load5=150, idle=5)
+        self.sample(6, load1=150, load5=150, idle=5)
+        marker = self.root / 'heavy/PAUSE'
+        self.assertTrue(marker.exists())
+        for minute in range(7, 12):
+            self.sample(minute, load5=10)
+        self.assertTrue(marker.exists(), 'five samples spanned only four minutes')
+        self.sample(12, load5=10)
+        self.assertFalse(marker.exists())
+        for minute in range(13, 18):
+            self.sample(minute, load1=150, load5=150, idle=5)
+        self.assertFalse(marker.exists(), 'a new trip must accumulate five minutes of high readings')
+        self.sample(18, load1=150, load5=150, idle=5)
+        self.assertTrue(marker.exists())
+
+    def test_heavy_marker_is_readopted(self):
+        marker = self.root / 'heavy/PAUSE'
+        marker.write_text('host-guard\n')
+        self.sample(1, load5=10)
+        self.assertTrue(self.state()['heavy_paused'])
+        self.sample(6, load5=10)
+        self.assertFalse(marker.exists())
+
+    def test_protected_pending_dropped_above_critical_threshold(self):
+        self.env['HOST_GUARD_KEEP'] = '19,7'
+        failed = self.root / 'runners/fail-6'
+        failed.touch()
+        self.sample(1, root=10)
+        failed.unlink()
+        self.sample(2, root=25)
+        self.assertNotIn((6, True), self.writes())
+        self.sample(3, root=10)
+        self.assertIn((6, True), self.writes())
+        self.assertTrue(all(runner not in (19, 7) for runner, _ in self.writes()))
+
+    def test_disk_warn_hysteresis(self):
+        for minute, free in enumerate([59.9, 60.1, 59.9, 64.9, 59.9, 65, 59.9], 1):
+            self.sample(minute, root=free)
+        self.assertEqual((self.root / 'alert').read_text().count('(< 60 GB)'), 2)
 
 
 if __name__ == '__main__':

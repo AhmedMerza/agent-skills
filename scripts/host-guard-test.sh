@@ -119,7 +119,7 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
 (
     export HOST_GUARD_HIGH=85 HOST_GUARD_LOW=70 HOST_GUARD_HEAVY_RESUME=70
 
-    # A fresh high after 65 minutes in the band starts counting at one again.
+    # A fresh high after 65 minutes in the band starts at zero seconds again.
     reset
     start=1798686000
     HOST_GUARD_NOW=$start guard 90 || fail "(expiry) initial high"
@@ -128,7 +128,7 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
     done
     HOST_GUARD_NOW=$((start + 70 * 60)) guard 90 || fail "(expiry) next high"
     [ ! -e "$t/heavy/PAUSE" ] && [ ! -s "$t/alert" ] || fail "(expiry) a single fresh high paused heavy"
-    grep -q '"hi": 1,' "$t/state/state.json" || fail "(expiry) fresh high did not restart at one"
+    grep -q '"high_seconds": 0' "$t/state/state.json" || fail "(expiry) fresh high did not restart at zero seconds"
 
     # A state from before timestamps cannot carry its high count forward.
     reset; mkdir -p "$t/state"
@@ -186,16 +186,18 @@ guard 150
 is_cfg 13=2 4=3 3=1 5=1 || fail "(b) limits after 4th high run: $(showdiff)"
 grep -q "^  limit = 8$" "$CFG" && ! grep -q "runner 6 limit" "$t/state/guard.log" || fail "(b) runner 6 (limit 8) touched by default targets"
 [ "$(ls "$t"/state/config.toml.bak-* | wc -l)" = 1 ] || fail "(b) more than one backup in one episode"
-# (e) staggered restore at load < 60 twice: one runner per run, reverse order (5,3,4,13), then byte-identical
-guard 10                        # lo=1: nothing
-is_cfg 13=2 4=3 3=1 5=1 || fail "(e) restored at lo=1"
+# (e) pressure ramp: one runner per healthy interval, reverse order (5,3,4,13), then byte-identical
+guard 10                        # first quiet reading starts the ramp timer
+is_cfg 13=2 4=3 3=1 5=1 || fail "(e) restored before the ramp timer elapsed"
 guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restore #1 (5): $(showdiff)"
-guard 150                       # spike mid-restore: lo resets
-guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restored after spike at lo=1"
+HOST_GUARD_CPU_IDLE=18 guard 150  # a pressure spike resets the ramp timer without crossing the brake
+guard 10; is_cfg 13=2 4=3 3=1 || fail "(e) restored before a fresh healthy interval"
 guard 10; is_cfg 13=2 4=3 || fail "(e) restore #2 (3): $(showdiff)"
 guard 10; is_cfg 13=2 || fail "(e) restore #3 (4): $(showdiff)"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) not byte-identical to the original after the last restore"
-grep -q '"limits": {}' "$t/state/state.json" && ! grep -q cfg_sha "$t/state/state.json" || fail "(e) state not cleared: $(cat "$t/state/state.json")"
+grep -q '"limits": {}' "$t/state/state.json" || fail "(e) limits remain in state: $(cat "$t/state/state.json")"
+guard 10                         # the last ramp step has now settled
+! grep -q cfg_sha "$t/state/state.json" || fail "(e) config hash kept past settling"
 [ ! -e "$t/heavy/PAUSE" ] || fail "(e) PAUSE not removed"
 grep -q "restored runner limit 13->6 (0 still lowered)" "$t/state/guard.log" || fail "(e) no final restore log"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) extra low run changed the file"
@@ -248,7 +250,7 @@ reset; guard 150; guard 150
 [ -e "$t/heavy/PAUSE" ] && cmp -s "$CFG" "$t/orig.toml" || fail "load high + disk ok changed config at hi=2"
 grep -q "ALERT: disk" "$t/state/guard.log" && fail "disk ALERT with disk ok"
 
-# --- heavy PAUSE has its own release (load < 70 twice), independent of the lowered limits
+# --- heavy PAUSE has its own five-minute release below load 70, independent of the lowered limits
 reset; guard 150; guard 150; guard 150
 guard 65                         # hlo=1 only
 [ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed after one run at 65"
