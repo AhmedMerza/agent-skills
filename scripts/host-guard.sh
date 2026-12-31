@@ -89,19 +89,21 @@ def available_capacity():
     if fake_load:
         return (float(os.environ.get('HOST_GUARD_CPU_IDLE', 100 if load1 < LOW else 0)),
                 float(os.environ.get('HOST_GUARD_MEM_AVAILABLE_GB', 120)))
+    idle_pct = None
+    previous_ticks = st.pop('cpu_ticks', None)
     try:
-        def cpu_ticks():
-            with open('/proc/stat') as f:
-                # Guest ticks are already counted in user/nice. I/O wait is not idle.
-                fields = list(map(int, f.readline().split()[1:9]))
-            return sum(fields), fields[3]
-
-        total_before, idle_before = cpu_ticks()
-        time.sleep(1)
-        total, idle = cpu_ticks()
-        idle_pct = 100 * (idle - idle_before) / (total - total_before)
-    except (OSError, ValueError, IndexError, ZeroDivisionError):
-        idle_pct = None
+        with open('/proc/stat') as f:
+            # Guest ticks are already counted in user/nice. I/O wait is not idle.
+            fields = list(map(int, f.readline().split()[1:9]))
+        total, idle = sum(fields), fields[3]
+        st['cpu_ticks'] = [total, idle]
+        if previous_ticks is not None:
+            total_delta = total - previous_ticks[0]
+            idle_delta = idle - previous_ticks[1]
+            if total_delta > 0 and 0 <= idle_delta <= total_delta:
+                idle_pct = 100 * idle_delta / total_delta
+    except (OSError, ValueError, IndexError):
+        pass
     try:
         with open('/proc/meminfo') as f:
             mem = next(int(line.split()[1]) / 2**20 for line in f if line.startswith('MemAvailable:'))
@@ -109,7 +111,6 @@ def available_capacity():
         mem = None
     return idle_pct, mem
 
-cpu_idle, mem_available = available_capacity()
 out = []
 
 def log(s): out.append(s)
@@ -175,6 +176,22 @@ try:
     ):
         if field in st and type(st[field]) is not expected:
             raise ValueError(f'invalid {field}')
+    for runner, limit in st.get('limits', {}).items():
+        if not runner.isdecimal() or type(limit) is not int or limit < 1:
+            raise ValueError(f'invalid saved limit for runner {runner}')
+    if 'last_ramp' in st:
+        ramp = st['last_ramp']
+        if (
+            not isinstance(ramp.get('runner'), str) or not ramp['runner'].isdecimal()
+            or any(type(ramp.get(key)) is not int or ramp[key] < 1 for key in ('limit', 'restore_to'))
+            or ('at' in ramp and type(ramp['at']) is not int)
+        ):
+            raise ValueError('invalid last_ramp contents')
+    if 'cpu_ticks' in st:
+        ticks = st['cpu_ticks']
+        if (not isinstance(ticks, list) or len(ticks) != 2
+                or any(type(tick) is not int for tick in ticks) or not 0 <= ticks[1] <= ticks[0]):
+            raise ValueError('invalid cpu_ticks')
     for runner, pause in st.get('runner_pauses', {}).items():
         if (
             not runner.isdecimal() or not isinstance(pause, dict)
@@ -210,6 +227,7 @@ st.setdefault('limits', {})   # {runner id (str): original limit}, in lowering o
 st.pop('lo', None)
 st.pop('hlo', None)
 st.pop('hi', None)
+cpu_idle, mem_available = available_capacity()
 P = procs()
 log(f'=== {now} load5={load} load1={load1} psi_cpu10={psi_cpu} psi_io10={psi_io} '
     f'psi_cpu60={psi_cpu60} psi_io60={psi_io60} idle_pct={cpu_idle} mem_available_gib={mem_available} '
@@ -226,16 +244,25 @@ capacity_ok = (
 )
 brake = (cpu_idle is not None and cpu_idle < IDLE_BRAKE
          or mem_available is not None and mem_available < MEM_MIN)
-load_high = load > HIGH and (load1 >= LOW or not psi_ok) and not capacity_ok
+# The first CPU reading only establishes a tick baseline. Other measurements
+# can still establish pressure while an idle delta is unavailable.
+pressure_measured = (
+    cpu_idle is not None or brake
+    or any(value is not None and value > PSI_MAX for value in (psi_cpu, psi_io, psi_io60))
+    or psi_cpu60 is not None and psi_cpu60 >= CPU_PSI60_MAX
+)
+load_high = load > HIGH and (load1 >= LOW or not psi_ok) and not capacity_ok and pressure_measured
 # Use cron minute boundaries for high-load timing so a second of launch jitter
 # does not delay a stage by a full cron interval.
-elapsed = (sample_time // 60 - st.get('last_sample_at', sample_time) // 60) * 60
+previous_sample = st.get('last_sample_at', sample_time)
+elapsed = (sample_time // 60 - previous_sample // 60) * 60
 last_high_at = st.get('last_high_at')
-if (load1 < LOW and psi_ok) or last_high_at is None or sample_time - last_high_at >= HIGH_EXPIRY or elapsed < 0:
+if (capacity_ok or (load1 < LOW and psi_ok) or last_high_at is None
+        or sample_time - last_high_at >= HIGH_EXPIRY or elapsed < 0):
     st.pop('last_high_at', None)
     st['high_seconds'] = 0
 if load_high:
-    if 'last_high_at' in st:
+    if st.get('last_high_at') == previous_sample:
         st['high_seconds'] = st.get('high_seconds', 0) + min(STAGE_SECONDS, max(0, elapsed))
     st['last_high_at'] = sample_time
 st['last_sample_at'] = sample_time
@@ -389,7 +416,7 @@ def restore_one():
         if len(st['limits']) == 1 and 'last_ramp' not in st:
             st.pop('cfg_sha', None)
     elif cfg_write(lines, {i: old}, hashlib.sha256(b).hexdigest()):
-        st['last_ramp'] = {'runner': k, 'limit': lm[i][1], 'restore_to': old}
+        st['last_ramp'] = {'runner': k, 'limit': lm[i][1], 'restore_to': old, 'at': sample_time}
     else:
         return None
     del st['limits'][k]
@@ -500,7 +527,8 @@ for mount, free in fs.items():
 
 disk_low = any(rule['low'] for rule in disk_rules.values())
 heavy_needed = disk_low or (load_high and high_seconds >= STAGE_SECONDS)
-heavy_quiet = healthy_seconds('heavy_quiet_since', not heavy_needed and psi_ok and load1 < HRES)
+heavy_quiet = healthy_seconds('heavy_quiet_since',
+                              not heavy_needed and (capacity_ok or (psi_ok and load1 < HRES)))
 lane_quiet = healthy_seconds('lane_quiet_since', not disk_low and capacity_ok)
 
 # A marker is self-identifying even when a previous run ended before saving state.
@@ -594,10 +622,16 @@ for runner in list(stuck):
     if runner not in owned:
         del stuck[runner]
 
-if brake and 'last_ramp' in st and save_state():
-    step_back()
+if 'last_ramp' in st:
+    ramp_at = st['last_ramp'].get('at', st.get('last_resume_at', 0))
+    if capacity_ok or not 0 <= sample_time - ramp_at < RAMP_SECONDS:
+        st.pop('last_ramp')
+        if not st['limits']:
+            st.pop('cfg_sha', None)
+    elif brake and save_state():
+        step_back()
 
-if not disk_low and capacity_ok and sample_time - st.get('last_resume_at', 0) >= 60:
+if not disk_low and capacity_ok and sample_time // 60 > st.get('last_resume_at', 0) // 60:
     candidates = [r for r in dict.fromkeys((*RESUME_ORDER, *owned)) if r in owned]
     for runner in candidates:
         if readings.get(runner) is True and (
@@ -620,8 +654,6 @@ if not disk_low and capacity_ok and sample_time - st.get('last_resume_at', 0) >=
                     st['last_resume_at'] = sample_time
                     st['lane_quiet_since'] = sample_time
                     log(f'  restored runner limit {restored} ({len(st["limits"])} still lowered)')
-            elif st.pop('last_ramp', None):
-                st.pop('cfg_sha', None)
 
 if load_high and high_seconds >= 2 * STAGE_SECONDS and os.path.exists(HEAVY_PAUSE) and save_state():
     m = dict(TARGET)

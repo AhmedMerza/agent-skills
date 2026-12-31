@@ -77,8 +77,8 @@ class DiskGuardTest(unittest.TestCase):
         (self.root / 'config.toml').write_text('# No load limits needed for these scenarios\n')
 
     def sample(self, minute, root=155, kingston=99, load1=25, load5=285, cpu=10, io=5,
-               idle=50, mem=120, cpu60=10, io60=5, io_full=0, check=True):
-        when = datetime.datetime(2026, 12, 31, minute // 60, minute % 60, tzinfo=BAHRAIN)
+               idle=50, mem=120, cpu60=10, io60=5, io_full=0, check=True, second=0):
+        when = datetime.datetime(2026, 12, 31, minute // 60, minute % 60, second, tzinfo=BAHRAIN)
         for name, value in [('cpu', cpu), ('io', io)]:
             path = self.root / 'proc-pressure' / name
             if value is None:
@@ -324,6 +324,122 @@ class DiskGuardTest(unittest.TestCase):
 
     def test_load_587_with_io_pressure_pauses_and_cuts(self):
         self.replay_load_burst(pause=True, io=50, io60=45, io_full=41)
+
+    def assert_healthy_burst_with_isolated_idle_dips(self, cadence, minutes, load, dip_every):
+        cfg = self.root / 'config.toml'
+        original = '[[runners]]\n  id = 13\n  limit = 6\n'
+        cfg.write_text(original)
+        self.env.update(HOST_GUARD_HIGH='85', HOST_GUARD_LOW='70')
+        for elapsed in range(0, minutes, cadence):
+            self.sample(600 + elapsed, load1=load, load5=load,
+                        idle=18 if elapsed % dip_every == 0 else 50,
+                        cpu=4, io=10, io60=10, mem=500)
+            with self.subTest(elapsed=elapsed, action='heavy pause'):
+                self.assertFalse((self.root / 'heavy/PAUSE').exists())
+            with self.subTest(elapsed=elapsed, action='runner limit'):
+                self.assertEqual(cfg.read_text(), original)
+
+    def test_healthy_burst_with_isolated_idle_dips_each_minute(self):
+        self.assert_healthy_burst_with_isolated_idle_dips(1, 37, 300, 6)
+
+    def test_healthy_burst_with_three_isolated_idle_dips_on_five_minute_cron(self):
+        self.assert_healthy_burst_with_isolated_idle_dips(5, 41, 150, 20)
+
+    def test_healthy_capacity_clears_accrued_high_time(self):
+        self.sample(600, load1=150, load5=150, idle=18)
+        self.sample(605, load1=150, load5=150, idle=18)
+        self.assertEqual(self.state()['high_seconds'], 300)
+        self.sample(610, load1=150, load5=150, idle=50)
+        self.assertEqual(self.state()['high_seconds'], 0)
+
+    def test_first_high_after_in_band_sample_credits_no_elapsed_time(self):
+        self.env.update(HOST_GUARD_HIGH='85', HOST_GUARD_LOW='70')
+        self.sample(600, load1=150, load5=150, idle=18)
+        self.sample(605, load1=75, load5=75, idle=18)
+        self.sample(610, load1=150, load5=150, idle=18)
+        self.assertEqual(self.state()['high_seconds'], 0)
+        self.assertFalse((self.root / 'heavy/PAUSE').exists())
+
+    def test_cpu_idle_uses_ticks_between_runs(self):
+        self.shim_guard_python("""import builtins, io, time
+os.environ.pop('HOST_GUARD_LOAD')
+time.time = lambda: int(os.environ['HOST_GUARD_NOW'])
+original_open = builtins.open
+fake_cpu_ticks = iter([os.environ['FAKE_CPU_STAT'], 'cpu 410 0 0 210 0 0 0 0'])
+def proc_open(path, *args, **kwargs):
+    if path == '/proc/stat':
+        return io.StringIO(next(fake_cpu_ticks))
+    if path == '/proc/loadavg':
+        return io.StringIO('150 150')
+    if path == '/proc/meminfo':
+        return io.StringIO('MemAvailable: 524288000 kB')
+    return original_open(path, *args, **kwargs)
+builtins.open = proc_open
+time.sleep = lambda seconds: None""")
+        self.env['FAKE_CPU_STAT'] = 'cpu 100 0 0 100 0 0 0 0'
+        self.sample(600)
+        self.env['FAKE_CPU_STAT'] = 'cpu 300 0 0 200 100 0 0 0 100 0'
+        self.sample(605)
+        log = (self.root / 'state/guard.log').read_text()
+        self.assertIn('idle_pct=None', log)
+        self.assertIn('idle_pct=25.0', log)
+        self.assertFalse((self.root / 'heavy/PAUSE').exists())
+
+        # A missing baseline followed by one pressured interval is one high sample.
+        (self.root / 'state/state.json').unlink()
+        self.env['FAKE_CPU_STAT'] = 'cpu 500 0 0 250 0 0 0 0'
+        self.sample(610)
+        self.env['FAKE_CPU_STAT'] = 'cpu 880 0 0 270 0 0 0 0'
+        self.sample(615)
+        self.assertEqual(self.state()['high_seconds'], 0)
+        self.assertFalse((self.root / 'heavy/PAUSE').exists())
+
+    def test_heavy_resumes_after_disk_clears_at_healthy_elevated_load(self):
+        marker = self.root / 'heavy/PAUSE'
+        self.sample(600, root=20)
+        self.assertTrue(marker.exists())
+        for minute in range(601, 607):
+            self.sample(minute, load1=90, load5=95, cpu=4, io=10, io60=10, mem=500)
+            self.assertEqual(marker.exists(), minute < 606)
+        self.assertIn((17, False), self.writes())
+
+    def test_old_or_settled_ramp_does_not_step_back(self):
+        cfg = self.root / 'config.toml'
+        state = self.root / 'state'
+        state.mkdir()
+        for healthy_sample in (True, False):
+            with self.subTest(healthy_sample=healthy_sample):
+                cfg.write_text('[[runners]]\n  id = 13\n  limit = 2\n[[runners]]\n  id = 4\n  limit = 3\n')
+                (state / 'state.json').write_text(json.dumps({'limits': {'13': 6, '4': 6}}))
+                for minute in range(600, 604):
+                    self.sample(minute)
+                self.assertIn('last_ramp', self.state())
+                restored = cfg.read_text()
+                if healthy_sample:
+                    self.sample(604)
+                self.sample(605 if healthy_sample else 608, load1=150, idle=14)
+                self.assertEqual(cfg.read_text(), restored)
+                self.assertNotIn('last_ramp', self.state())
+
+    def test_resume_tolerates_one_second_of_cron_jitter(self):
+        self.sample(600, root=20, second=2)
+        self.sample(601, second=2)
+        self.sample(602, second=1)
+        self.assertEqual([r for r, paused in self.writes() if not paused], ORDER[:2])
+        self.sample(602, second=59)
+        self.assertEqual([r for r, paused in self.writes() if not paused], ORDER[:2])
+
+    def test_invalid_ramp_and_limits_are_quarantined(self):
+        state = self.root / 'state'
+        state.mkdir()
+        path = state / 'state.json'
+        for invalid in ({'last_ramp': {}}, {'limits': {'13': '6'}}, {'limits': {'x': 6}}):
+            with self.subTest(invalid=invalid):
+                path.write_text(json.dumps(invalid))
+                result = self.sample(600, idle=14, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(json.dumps(invalid), [p.read_text() for p in state.glob('state.json.bad-*')])
+                self.assertIn('invalid state', (self.root / 'alert').read_text())
 
     def test_failed_telemetry_and_state_write_do_not_prevent_local_pause(self):
         state = self.root / 'state'

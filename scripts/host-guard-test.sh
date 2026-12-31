@@ -112,9 +112,8 @@ restored=$(replay restore) || fail "(replay) restore window"
 echo "(replay) 2026-12-31 restore window: $restored"
 
 sawtooth=$(replay sawtooth) || fail "(replay) sawtooth window"
-[ "$sawtooth" = $'03:12:01 pause\n03:52:01 cut' ] ||
-    fail "(replay) 2026-12-31 sawtooth: expected pause at 03:12:01 and cut at 03:52:01, got ${sawtooth:-no events}"
-echo "(replay) 2026-12-31 sawtooth: $sawtooth"
+[ -z "$sawtooth" ] || fail "(replay) 2026-12-31 sawtooth acted on isolated high samples: $sawtooth"
+echo "(replay) 2026-12-31 sawtooth: no trip"
 
 (
     export HOST_GUARD_HIGH=85 HOST_GUARD_LOW=70 HOST_GUARD_HEAVY_RESUME=70
@@ -144,9 +143,9 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
     HOST_GUARD_NOW=$((start + (minute + 60) * 60)) guard 100 || fail "(sampling gap) next high"
     is_cfg 13=2 4=3 || fail "(sampling gap) one high cut extra lanes after the hold expired"
 
-    # Exactly LOW is in the hold band, so the next high is the second one.
+    # Exactly LOW is in the hold band, with no credit for the gap before the next high.
     reset; guard 90; guard 70.0; guard 90
-    [ -e "$t/heavy/PAUSE" ] || fail "(LOW boundary) lost the high count at exactly LOW"
+    [ ! -e "$t/heavy/PAUSE" ] || fail "(LOW boundary) credited the gap before the next high"
 
     # After the cut, holding at three in the band must not repeat stage 2 or its alert.
     reset; guard 100; guard 100; guard 100
@@ -159,8 +158,8 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
     HOST_GUARD_KEEP=3,5 guard 100
     guard 75
     is_cfg 13=2 4=3 || fail "(extra lanes) in-band action used the held high count"
-    guard 100
-    is_cfg 13=2 4=3 3=1 5=1 || fail "(extra lanes) fresh high did not cut the extra lanes"
+    guard 100; guard 100
+    is_cfg 13=2 4=3 3=1 5=1 || fail "(extra lanes) consecutive highs did not cut the extra lanes"
 ) || exit 1
 
 reset
