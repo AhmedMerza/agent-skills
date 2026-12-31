@@ -134,10 +134,19 @@ cannot rescue a poor model or flat light.
   light's own specular highlight, or a white blob sits on the reflection. Hide the floor and the
   painted shadows during the mirror pass.
 - **Put a light just outside its fixture**, not inside it, or the fixture burns out.
+- **Do not turn a technique up because it is on the list.** Blown-out glow and milky haze were the
+  faults that sank scenes in blind judging. Lamps keep their shape and colour; the near scenery keeps
+  its dark tones. Check every place and time of day, not only the best view.
+- **Outdoor worlds (river, forest, town, voxel):** this table was measured on an indoor scene. Outdoors,
+  pasting in a list of technique names gave no reliable gain over simply asking for realism (nine
+  builds, 2026-12-31: better on one scene, worse on the other). Shadows, light beams, reflections and
+  the grade changed the picture most, for better or worse. Judge the screenshots, not the list.
 - **Scale fog with camera distance.** Portrait pulls the camera back, and unscaled fog turns phones
   nearly black. Keep signs and lamps fully in frame there too.
-- **Cost:** the second scene draw (reflections) and bloom are the expensive steps. Measure frame time
-  at phone and desktop size; over 16 ms, first shrink those two buffers, then drop them. A desktop
+- **Cost:** the second scene draw (reflections) and bloom are the expensive steps. Measure the
+  render time at phone and desktop size: time about 30 renders, each ended with a 1-pixel `readPixels`,
+  on an otherwise idle GPU. The gap between animation frames is no use, it reads 16.7 ms on any 60 Hz
+  screen that keeps up. Over 16 ms, first shrink those two buffers, then drop them. A desktop
   GPU says nothing about a phone, so say so when no real phone was measured.
 - Keep product colours true: compare the graded product with the source photo.
 
