@@ -1,39 +1,15 @@
 #!/usr/bin/env bash
-# host-guard — load guard for the shared dev host. Run from cron every 5 min. NEVER kills anything.
-#  * every run: append 5-min load + top 15 processes (cpu, age, cwd, user) to ~/.local/state/host-guard/guard.log
-#  * 5-min load > HIGH (100) increments the high count, and load < LOW (60) resets it. The count holds between
-#    those thresholds (inclusive) until 60 min after the last high reading. 2 high readings -> stage 1: stop granting NEW heavy slots (touch
-#    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd high run, stage 1 in place ->
-#    stage 2: LOWER the `limit = N` of heavy runner lanes in config.toml (HOST_GUARD_CONFIG, default
-#    ~/.gitlab-runner/config.toml; gitlab-runner reloads it on change). Never pauses a runner, never raises a limit,
-#    never below 1 (no lane ever reaches 0). Targets HOST_GUARD_LIMITS (default 13:2,4:3); from the 4th
-#    high run also HOST_GUARD_LIMITS_HIGH (default 3:1,5:1). Ids in HOST_GUARD_KEEP (comma-separated) are
-#    never touched. Each write: hash guard (config changed by someone else since our last write -> alert, write
-#    nothing), backup to $STATE_DIR/config.toml.bak-<ts> (mode 0600: it holds runner tokens) once per episode (last 5
-#    kept), only that runner block's limit line rewritten, temp file + fsync + os.replace. Original limits kept in
-#    state.json 'limits'.
-#    If gitlab-runner rewrote config.toml (e.g. token rotation) while limits are lowered, the guard alerts and stops touching it.
-#    Recover: check the file, then delete cfg_sha from state.json.
-#    Writes HOST-LOAD-ALERT + desktop alert, lists dev servers (vite/node/next/artisan serve) older than 24 h (report only)
-#  * load < LOW (60) on 2 consecutive runs: restore ONE runner per run to its saved limit, prioritizing the most
-#    matching pending jobs and using reverse lowering order for ties or missing queue data. Runners still in a legacy
-#    state 'paused' list (older versions paused runners via glab) are resumed the same way, one per run.
-#  * heavy PAUSE has its OWN release, independent of the runner list/resume below: 5-min load < HEAVY_RESUME_LOAD (70,
-#    HOST_GUARD_HEAVY_RESUME) on 2 consecutive runs (state 'hlo') and disk not low -> remove $HEAVY_DIR/PAUSE. Runners stay paused.
-#  * disk: free space on DISK_MOUNT (/) < HOST_GUARD_DISK_MIN_GB (30) on the FIRST run -> same stage 1 + stage 2 as high load
-#    (disk fills in minutes), ALERT line in the log. Resume needs load low AND disk free > MIN + 10 GB. Never deletes files.
-# Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
-# Env overrides (tests): HOST_GUARD_{HEAVY_RESUME,DISK_MOUNT,DISK_MIN_GB,DISK_FREE_GB (fake free GB),HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP,CONFIG,LIMITS,LIMITS_HIGH}, HEAVY_DIR; GITLAB_HOST for glab
-# HOST_GUARD_NOW sets the replay time as epoch seconds when HOST_GUARD_LOAD is set.
+# host-guard — run from cron every minute. See README.md for policy.
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
-# Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
-if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}${HOST_GUARD_DISK_FREE_GB:-}" ] && [ -z "${HOST_GUARD_GLAB:-}" ]; then
-  echo "host-guard: refusing test mode (HOST_GUARD_STATE_DIR/LOAD/DISK_FREE_GB set) without HOST_GUARD_GLAB" >&2; exit 2
-fi
-# ...and never the real gitlab-runner config.toml: require an explicit (temp) HOST_GUARD_CONFIG too.
-if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}${HOST_GUARD_DISK_FREE_GB:-}" ] && [ -z "${HOST_GUARD_CONFIG:-}" ]; then
-  echo "host-guard: refusing test mode (HOST_GUARD_STATE_DIR/LOAD/DISK_FREE_GB set) without HOST_GUARD_CONFIG" >&2; exit 2
+# Simulated readings must never reach the production write targets.
+if [ -n "${HOST_GUARD_STATE_DIR:-}${HOST_GUARD_LOAD:-}${HOST_GUARD_LOAD1:-}${HOST_GUARD_DISK_FREE_GB:-}${HOST_GUARD_KINGSTON_FREE_GB:-}${HOST_GUARD_PRESSURE_DIR:-}" ]; then
+  if [ -z "${HOST_GUARD_GLAB:-}" ] || [ -z "${HOST_GUARD_CONFIG:-}" ] ||
+     [ -z "${HOST_GUARD_STATE_DIR:-}" ] || [ -z "${HEAVY_DIR:-}" ] ||
+     [ -z "${HOST_GUARD_ALERT_FILE:-}" ]; then
+    echo "host-guard: simulations require explicit glab, config, state, heavy and alert paths" >&2
+    exit 2
+  fi
 fi
 mkdir -p "$SD"
 [ -e "$SD/DISABLED" ] && exit 0
@@ -45,7 +21,9 @@ export SD
 # caller PATH stays first (tests put a fake glab there); cron's minimal PATH gets the rest appended
 export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 exec python3 -I - "$@" <<'PY'
-import os, sys, json, time, subprocess, re, shutil, hashlib, tempfile, glob
+import os, json, time, subprocess, re, shutil, hashlib, tempfile, glob
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 sd = os.environ['SD']
 HIGH = float(os.environ.get('HOST_GUARD_HIGH', 100)); LOW = float(os.environ.get('HOST_GUARD_LOW', 60)); HRES = float(os.environ.get('HOST_GUARD_HEAVY_RESUME', 70))
 KEEP = {int(x) for x in os.environ.get('HOST_GUARD_KEEP', '').split(',') if x.strip()}
@@ -54,18 +32,56 @@ def idmap(v): return {int(k): int(n) for k, n in (x.split(':') for x in v.split(
 TARGET = idmap(os.environ.get('HOST_GUARD_LIMITS', '13:2,4:3')); TARGET_HIGH = idmap(os.environ.get('HOST_GUARD_LIMITS_HIGH', '3:1,5:1'))
 GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.environ.get('HEAVY_DIR', '/tmp/heavy-slots'), 'PAUSE')
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
-DISK_MOUNT = os.environ.get('HOST_GUARD_DISK_MOUNT', '/'); DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
+DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
+DISK_WARN, DISK_RESUME, DISK_CRITICAL = 60, DISK_MIN + 10, 10
+PSI_MAX = 40  # provisional percent of time with at least one stalled task (avg10)
+RESUME_ORDER = ('17', '19', '15', '11', '12', '1', '3', '4', '5', '13', '14', '6', '7', '8')
+PROTECTED = {'6', '7', '8'}
 logp = os.path.join(sd, 'guard.log'); stp = os.path.join(sd, 'state.json')
 fake_load = os.environ.get('HOST_GUARD_LOAD')
 sample_time = int(os.environ.get('HOST_GUARD_NOW') or time.time()) if fake_load else int(time.time())
 now = time.strftime('%F %T', time.localtime(sample_time))
-load = float(fake_load or open('/proc/loadavg').read().split()[1])
-try: disk = float(os.environ.get('HOST_GUARD_DISK_FREE_GB') or shutil.disk_usage(DISK_MOUNT).free / 2**30)
-except OSError: disk = None
+if fake_load:
+    load = float(fake_load)
+    load1 = float(os.environ.get('HOST_GUARD_LOAD1', fake_load))
+else:
+    with open('/proc/loadavg') as f:
+        load1, load = map(float, f.read().split()[:2])
+
+def pressure(resource):
+    path = os.path.join(os.environ.get('HOST_GUARD_PRESSURE_DIR', '/proc/pressure'), resource)
+    if fake_load and 'HOST_GUARD_PRESSURE_DIR' not in os.environ:
+        return 0.0
+    try:
+        with open(path) as f:
+            some = next(line for line in f if line.startswith('some '))
+        return float(dict(field.split('=') for field in some.split()[1:])['avg10'])
+    except (OSError, ValueError, KeyError, StopIteration):
+        return None
+
+def free_gb(mount, override):
+    try:
+        if override in os.environ:
+            return float(os.environ[override])
+        return shutil.disk_usage(mount).free / 2**30 if os.path.ismount(mount) else None
+    except OSError:
+        return None
+
+fs = {mount: free_gb(mount, override) for mount, override in (
+    ('/', 'HOST_GUARD_DISK_FREE_GB'), ('/kingston', 'HOST_GUARD_KINGSTON_FREE_GB'))}
+psi_cpu, psi_io = pressure('cpu'), pressure('io')
+with open(os.path.join(sd, 'pressure.jsonl'), 'a') as f:
+    f.write(json.dumps({'ts': datetime.fromtimestamp(sample_time).astimezone().isoformat(),
+                        'fs': fs, 'load1': load1, 'psi_cpu10': psi_cpu, 'psi_io10': psi_io}) + '\n')
+
 if os.path.exists(logp) and os.path.getsize(logp) > 5_000_000: os.replace(logp, logp + '.1')
-try: st = json.load(open(stp))
-except Exception: st = {}
-st.setdefault('hi', 0); st.setdefault('lo', 0); st.setdefault('hlo', 0); st.setdefault('paused', []); st.setdefault('heavy_paused', False); st.setdefault('disk_low', False)
+try:
+    with open(stp) as f:
+        st = json.load(f)
+except FileNotFoundError:
+    st = {}
+st.setdefault('hi', 0); st.setdefault('hlo', 0); st.setdefault('lo', 0)
+st.setdefault('heavy_paused', False)
 st.setdefault('limits', {})   # {runner id (str): original limit}, in lowering order
 out = []
 def log(s): out.append(s)
@@ -75,7 +91,7 @@ def sh(cmd, t=30):
     except Exception as e: return subprocess.CompletedProcess(cmd, 99, '', str(e))
 
 def procs():
-    r = sh(['ps', '-eo', 'pid=,user=,pcpu=,etimes=,args=', '--sort=-pcpu'])
+    r = sh(['ps', '-eo', 'pid=,user=,pcpu=,etimes=,args=', '--sort=-pcpu'], t=3)
     rows = []
     for l in r.stdout.splitlines():
         p = l.split(None, 4)
@@ -85,25 +101,23 @@ def procs():
         rows.append(dict(pid=p[0], user=p[1], cpu=float(p[2]), age=int(p[3]), args=p[4][:110], cwd=cwd))
     return rows
 P = procs()
-log(f'=== {now} load5={load} hi={st["hi"]} lo={st["lo"]} (high>{HIGH:g} low<{LOW:g}) disk_free={"?" if disk is None else f"{disk:.1f}"}GB (min {DISK_MIN:g})')
+log(f'=== {now} load5={load} load1={load1} psi_cpu10={psi_cpu} psi_io10={psi_io} '
+    f'hi={st["hi"]} (high>{HIGH:g} low<{LOW:g}) fs_free_gb={fs}')
 for p in P[:15]:
     log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
 
-load_high = load > HIGH
+psi_ok = all(value is not None and value <= PSI_MAX for value in (psi_cpu, psi_io))
+load_high = load > HIGH and (load1 >= LOW or not psi_ok)
 last_high_at = st.get('last_high_at')
-if load < LOW or last_high_at is None or sample_time - last_high_at >= 60 * 60:
+if (load1 < LOW and psi_ok) or last_high_at is None or sample_time - last_high_at >= 60 * 60:
     st['hi'] = 0
-if load_high:
+# Keep the escalation cadence when cron changes from five minutes to one.
+if load_high and (not st['hi'] or sample_time // 60 - last_high_at // 60 >= 5):
     st['hi'] += 1
     st['last_high_at'] = sample_time
-st['lo'] = st['lo'] + 1 if load < LOW else 0
-st['hlo'] = st['hlo'] + 1 if load < HRES else 0
+st['lo'] = st['lo'] + 1 if psi_ok and load1 < LOW else 0
+st['hlo'] = st['hlo'] + 1 if psi_ok and load1 < HRES else 0
 
-# disk: trips on the first run below MIN; clears only above MIN+10 (hysteresis); in between keeps its state
-disk_new = False
-if disk is not None:
-    if disk < DISK_MIN: disk_new = not st['disk_low']; st['disk_low'] = True
-    elif disk > DISK_MIN + 10: st['disk_low'] = False
 DEV = re.compile(r'(vite|next (dev|start)|nuxt|webpack|artisan serve|npm run dev|pnpm (run )?dev|yarn dev|node .*(dev-server|serve))', re.I)
 def old_dev():
     return [p for p in P if p['age'] > 86400 and DEV.search(p['args']) and 'host-guard' not in p['args']]
@@ -115,7 +129,7 @@ def alert(msg):
     except OSError as e: log(f'  cannot write {ALERT}: {e}')
     if os.environ.get('HOST_GUARD_NOTIFY', '1') != '0':   # same mechanism as lead watchdog.py alert()
         env = dict(os.environ); env.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path=/run/user/{os.getuid()}/bus')
-        try: subprocess.run(['notify-send', '-u', 'critical', 'Host load guard', msg], env=env, timeout=10, check=False)
+        try: subprocess.run(['notify-send', '-u', 'critical', 'Host load guard', msg], env=env, timeout=2, check=False)
         except (OSError, subprocess.TimeoutExpired): pass
     log('  ALERT: ' + msg)
 
@@ -257,62 +271,178 @@ def restore_one():
     if not st['limits']: st.pop('cfg_sha', None)
     return f'{i}->{old}'
 
-if disk_new: alert(f'disk free {disk:.1f} GB < {DISK_MIN:g} on {DISK_MOUNT}: pausing new heavy slots and lowering heavy runner limits (restore when load low and disk > {DISK_MIN+10:g} GB). Nothing killed or deleted')
-if st['hlo'] >= 2 and not st['disk_low'] and st['heavy_paused']:
-    # own release for the heavy pause (not tied to the paused-runner list, which drains one per run)
+def save_state():
+    fd, path = tempfile.mkstemp(dir=sd, prefix='.state-')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(st, f)
+        os.replace(path, stp)
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+def runner_paused(runner):
+    result = sh([GLAB, 'api', f'runners/{runner}'], t=3)
+    try:
+        paused = json.loads(result.stdout)['paused'] if result.returncode == 0 else None
+    except (KeyError, TypeError, ValueError):
+        paused = None
+    return paused if type(paused) is bool else None
+
+def set_runner_paused(runner, paused):
+    result = sh([GLAB, 'api', '-X', 'PUT', f'runners/{runner}', '-F',
+                 'paused=true' if paused else 'paused=false'], t=3)
+    if result.returncode:
+        log(f'  runner {runner}: paused={paused} failed (glab exit {result.returncode})')
+    return result.returncode == 0
+
+# Both filesystems back the same runner pool, but trip and clear independently.
+disk_rules = st.setdefault('disk_rules', {})
+owned = st.setdefault('runner_pauses', {})
+for runner in st.pop('paused', []):
+    owned.setdefault(str(runner), {'owner': 'host-guard', 'reasons': ['legacy host-guard pause']})
+regular_runners = [r for r in RESUME_ORDER if r not in PROTECTED and int(r) not in KEEP]
+protected_runners = [r for r in RESUME_ORDER if r in PROTECTED and int(r) not in KEEP]
+if st.pop('disk_low', False) and '/' not in disk_rules:
+    disk_rules['/'] = {'low': True, 'critical': False, 'warn': True, 'pending': regular_runners.copy()}
+for mount, free in fs.items():
+    rule = disk_rules.setdefault(mount, {'low': False, 'critical': False, 'warn': False, 'pending': []})
+    if free is None:
+        log(f'  disk reading unavailable: {mount}')
+        continue
+    if free < DISK_WARN:
+        log(f'  WARNING: disk free {free:.1f} GB on {mount} (< {DISK_WARN:g} GB)')
+        if not rule['warn']:
+            alert(f'disk free {free:.1f} GB on {mount} (< {DISK_WARN:g} GB)')
+    rule['warn'] = free < DISK_WARN
+    if free < DISK_MIN and not rule['low']:
+        rule['low'] = True
+        rule['pending'].extend(regular_runners)
+        alert(f'disk free {free:.1f} GB < {DISK_MIN:g} on {mount}: holding new jobs')
+    if free <= DISK_CRITICAL and not rule['critical']:
+        rule['critical'] = True
+        rule['pending'].extend(protected_runners)
+        alert(f'disk free {free:.1f} GB on {mount}: holding protected lanes')
+    if free >= DISK_RESUME:
+        if rule['low']:
+            log(f'  {mount} disk hold cleared at {free:.1f} GB')
+        rule.update(low=False, critical=False, pending=[])
+
+disk_low = any(rule['low'] for rule in disk_rules.values())
+disk_known = all(value is not None for value in fs.values())
+pending = {
+    runner: [mount for mount, rule in disk_rules.items() if runner in rule['pending']]
+    for runner in RESUME_ORDER
+}
+pending = {runner: mounts for runner, mounts in pending.items() if mounts}
+save_state()
+
+# Bound per-runner requests and do independent calls in parallel on a disk trip.
+# Only the main thread changes ownership or writes state.
+with ThreadPoolExecutor(max_workers=8) as pool:
+    tracked = list(dict.fromkeys([*owned, *pending]))
+    readings = dict(zip(tracked, pool.map(runner_paused, tracked)))
+    for runner in list(owned):
+        if readings[runner] is False:
+            del owned[runner]
+            log(f'  runner {runner}: already unpaused, dropped guard ownership')
+    save_state()
+
+    previously_owned = set(owned)
+
+    def try_pause(runner):
+        paused = readings[runner]
+        if runner in previously_owned or paused is True:
+            return 'unchanged'
+        if paused is False and set_runner_paused(runner, True):
+            return 'paused'
+        return 'retry'
+
+    outcomes = pool.map(try_pause, pending)
+    for runner, outcome in zip(pending, outcomes):
+        if outcome == 'retry':
+            log(f'  runner {runner}: cannot confirm pause; will check again if disk hold persists')
+            continue
+        if outcome == 'paused':
+            owned[runner] = {'owner': 'host-guard', 'reasons': []}
+        for mount in pending[runner]:
+            reason = f'disk space on {mount}'
+            if runner in owned and reason not in owned[runner]['reasons']:
+                owned[runner]['reasons'].append(reason)
+            disk_rules[mount]['pending'].remove(runner)
+        if runner in owned:
+            log(f'  runner {runner} paused by host-guard: {", ".join(owned[runner]["reasons"])}')
+        save_state()
+
+# Older versions could claim an existing thermal hold in state.json. Preserve
+# that marker when upgrading, while recognizing the old guard's empty marker.
+HEAVY_MARK = b'host-guard\n'
+if st['heavy_paused']:
+    try:
+        with open(HEAVY_PAUSE, 'rb') as f:
+            st['heavy_paused'] = f.read(len(HEAVY_MARK) + 1) in (b'', HEAVY_MARK)
+    except FileNotFoundError:
+        st['heavy_paused'] = False
+    except OSError as e:
+        st['heavy_paused'] = False
+        log(f'  cannot verify ownership of {HEAVY_PAUSE}: {e}')
+
+heavy_needed = disk_low or (load_high and st['hi'] >= 2)
+if heavy_needed and not st['heavy_paused']:
+    try:
+        os.makedirs(os.path.dirname(HEAVY_PAUSE), exist_ok=True)
+        with open(HEAVY_PAUSE, 'xb') as f:
+            f.write(HEAVY_MARK)
+        st['heavy_paused'] = True
+        alert('stopped granting new heavy slots (disk hold or sustained high load)')
+    except FileExistsError:
+        pass  # a pause owned by another process or a person
+    except OSError as e:
+        log(f'  cannot create {HEAVY_PAUSE}: {e}')
+elif not heavy_needed and st['heavy_paused'] and disk_known and st['hlo'] >= 2:
     try:
         os.remove(HEAVY_PAUSE)
-    except FileNotFoundError: pass
-    except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
-    st['heavy_paused'] = False
-    alert(f'load {load} < {HRES:g} twice: heavy slots resumed (runner limits still lowered: {st["limits"]}, paused: {st["paused"]})')
-# A held high count cannot reapply the pause on a heavy-resume sample inside the band.
-if (load_high and st['hi'] >= 2) or st['disk_low']:
-    # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
-    try:
-        os.makedirs(os.path.dirname(HEAVY_PAUSE), exist_ok=True); open(HEAVY_PAUSE, 'a').close()
-        if not st['heavy_paused'] and load_high and st['hi'] >= 2:
-            alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); runner limits untouched unless load stays high. Nothing killed')
-        st['heavy_paused'] = True
-    except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
-if ((load_high and st['hi'] >= 3) or st['disk_low']) and st['heavy_paused']:
-    # stage 2: lower heavy lane limits (no runner is paused; every lane keeps >= 1 slot). 4th high run: more lanes.
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        log(f'  cannot remove {HEAVY_PAUSE}: {e}')
+    if not os.path.exists(HEAVY_PAUSE):
+        st['heavy_paused'] = False
+        alert('heavy slots resumed (disk hold cleared and current pressure low)')
+
+recovery = disk_known and not disk_low and psi_ok and load1 < LOW
+if recovery and sample_time - st.get('last_resume_at', 0) >= 60:
+    if owned:
+        runner = next((r for r in RESUME_ORDER if r in owned), next(iter(owned)))
+        if readings.get(runner) is True and set_runner_paused(runner, False):
+            del owned[runner]
+            st['last_resume_at'] = sample_time
+            save_state()
+            log(f'  resumed runner {runner} ({len(owned)} still paused by guard)')
+        elif readings.get(runner) is None:
+            log(f'  runner {runner}: pause status unavailable, retrying resume on next run')
+    elif st['lo'] >= 2 and st['limits']:
+        restored = restore_one()
+        if restored:
+            st['last_resume_at'] = sample_time
+            log(f'  restored runner limit {restored} ({len(st["limits"])} still lowered)')
+
+if load_high and st['hi'] >= 3 and os.path.exists(HEAVY_PAUSE):
     m = dict(TARGET)
-    if load_high and st['hi'] >= 4: m.update(TARGET_HIGH)
+    if st['hi'] >= 4:
+        m.update(TARGET_HIGH)
     done = set_limits(m)
-    reason = (f'{st["hi"]} high readings (count held between {LOW:g} and {HIGH:g})'
-              if load_high and st['hi'] >= 3 else 'disk space low')
     if done:
-        od = old_dev()
-        extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
         ch = ', '.join(f'#{i} {o}->{n}' for i, o, n in done)
-        alert(f'{reason}: lowered runner limits {ch} in {CFG} (restored one per run when load < {LOW:g} twice). Nothing paused or killed{extra}')
-    elif st['hi'] == 3 and not st['disk_low']:
-        alert(f'{reason}; no runner limit left to lower (already lowered: {st["limits"]}; HOST_GUARD_KEEP and limit 1 are never lowered)')
-elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or st['heavy_paused']):
-    # Staggered: ONE runner per run, legacy paused runners first. A load spike stops restores.
-    done = []
-    if st['paused']:   # legacy: runners paused through glab by older versions of this script
-        i = st['paused'][-1]
-        p = sh([GLAB, 'api', '-X', 'PUT', f'runners/{i}', '-f', 'paused=false'])
-        if p.returncode: log(f'  resume {i} failed: {p.stderr.strip()[:100]}')
-        else:
-            st['paused'].pop(); done.append(f'resumed {i}')
-            log(f'  resumed runner {i} ({len(st["paused"])} still paused)')
-    elif st['limits']:
-        r = restore_one()
-        if r: done.append(r); log(f'  restored runner limit {r} ({len(st["limits"])} still lowered)')
-    was = False
-    if not st['paused'] and not st['limits']:
-        try: os.remove(HEAVY_PAUSE)
-        except FileNotFoundError: pass
-        except OSError as e: log(f'  cannot remove {HEAVY_PAUSE}: {e}')
-        was = st['heavy_paused']; st['heavy_paused'] = False
-    if done or was: alert(f'load {load} < {LOW:g} twice: restored {done}; ' + (f'still lowered {st["limits"]}, paused {st["paused"]}' if st['paused'] or st['limits'] else 'all runner limits and heavy slots restored'))
-if load > HIGH or st['disk_low']:
+        dev = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}'
+                      for p in old_dev()[:8])
+        alert(f'{st["hi"]} high readings: lowered runner limits {ch} in {CFG}{dev}')
+
+if load_high or disk_low:
     od = old_dev()
     log(f'  dev servers >24h (report only): ' + (', '.join(f'pid={p["pid"]}/{p["age"]//86400}d/{p["cpu"]:.0f}%/{p["cwd"]}' for p in od[:10]) or 'none'))
-log(f'  lowered-by-guard={st["limits"]} paused-by-guard={st["paused"]}')
-open(logp, 'a').write('\n'.join(out) + '\n')
-json.dump(st, open(stp, 'w'))
+log(f'  lowered-by-guard={st["limits"]} paused-by-guard={owned}')
+save_state()
+with open(logp, 'a') as f:
+    f.write('\n'.join(out) + '\n')
 PY

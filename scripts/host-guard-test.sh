@@ -4,13 +4,14 @@
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 guard_sh="${HOST_GUARD_SCRIPT:-$root/scripts/host-guard.sh}"
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+t=$(mktemp -d /tmp/host-guard-XXXXXXXX); trap 'rm -rf "$t"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # FAIL CLOSED: a guard that does not honor the fakes would hit the real GitLab / real config.toml with a simulated
 # high load. Nothing below may run unless the script is proven fake-aware. Fake glab first on PATH, GITLAB_HOST
 # invalid, HOME a temp dir (so even a default ~/.gitlab-runner/config.toml is not the real one).
 export GITLAB_HOST=invalid.localhost HOME="$t/home"
 mkdir -p "$t/bin" "$t/home"
+unset HOST_GUARD_GLAB HOST_GUARD_CONFIG
 abort() { echo "ABORT: $* — not running any simulated load (would risk the real GitLab / config.toml)" >&2; exit 3; }
 grep -q 'HOST_GUARD_GLAB' "$guard_sh" || abort "$guard_sh does not honor HOST_GUARD_GLAB"
 pf=$(HOST_GUARD_STATE_DIR="$t/pf" HOST_GUARD_LOAD=10 HOST_GUARD_NOTIFY=0 HEAVY_DIR="$t/pf-heavy" HOST_GUARD_CONFIG="$t/pf.toml" \
@@ -68,8 +69,12 @@ P
 CFG="$t/config.toml"
 export PATH="$t/bin:$PATH" FAKE_LOG="$t/glab.log" FAKE_PUTS="$t/puts.log"; : > "$FAKE_PUTS"
 export HOST_GUARD_GLAB="$t/glab" HOST_GUARD_STATE_DIR="$t/state" HEAVY_DIR="$t/heavy" HOST_GUARD_ALERT_FILE="$t/alert" HOST_GUARD_NOTIFY=0
-export HOST_GUARD_CONFIG="$CFG" HOST_GUARD_DISK_FREE_GB=500 HOST_GUARD_DISK_MIN_GB=30   # fake free GB: never read the real disk
-guard() { HOST_GUARD_LOAD=$1 "$guard_sh" >/dev/null 2>&1; }
+export HOST_GUARD_CONFIG="$CFG" HOST_GUARD_DISK_FREE_GB=500 HOST_GUARD_KINGSTON_FREE_GB=500 HOST_GUARD_DISK_MIN_GB=30   # fake free GB: never read the real disk
+tick=1798686000
+guard() {
+    tick=$((tick + 300))
+    HOST_GUARD_NOW=${HOST_GUARD_NOW:-$tick} HOST_GUARD_LOAD=$1 "$guard_sh"
+}
 reset() { rm -rf "$t/state" "$t/heavy" "$t/alert"; : > "$FAKE_PUTS"; mkcfg > "$CFG" || fail "mkcfg"; chmod 640 "$CFG"; }
 is_cfg() { mkcfg "$@" > "$t/want.toml" || fail "mkcfg"; cmp -s "$CFG" "$t/want.toml"; }
 showdiff() { diff "$t/want.toml" "$CFG" | head -6 | tr '\n' ' '; }
@@ -133,7 +138,7 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
 
     # A gap in sampling can expire the count even if the next reading is high.
     reset
-    for _ in 1 2 3; do HOST_GUARD_NOW=$start guard 100 || fail "(sampling gap) setup"; done
+    for _ in 1 2 3; do HOST_GUARD_NOW=$((start + _ * 300)) guard 100 || fail "(sampling gap) setup"; done
     HOST_GUARD_NOW=$((start + 60 * 60)) guard 100 || fail "(sampling gap) next high"
     is_cfg 13=2 4=3 || fail "(sampling gap) one high cut extra lanes after the hold expired"
 
@@ -148,10 +153,10 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
     guard 75; guard 75
     cmp -s "$t/alert" "$t/after-cut" || fail "(stage 2) in-band readings alerted after the cut"
 
-    # Leave the extra lanes eligible for a later cut, then exercise the disk-only path with hi=4 held.
+    # Leave the extra lanes eligible for a later cut. An in-band reading keeps their config.
     HOST_GUARD_KEEP=3,5 guard 100
-    HOST_GUARD_DISK_FREE_GB=20 guard 75
-    is_cfg 13=2 4=3 || fail "(extra lanes) disk-only action used the held high count"
+    guard 75
+    is_cfg 13=2 4=3 || fail "(extra lanes) in-band action used the held high count"
     guard 100
     is_cfg 13=2 4=3 3=1 5=1 || fail "(extra lanes) fresh high did not cut the extra lanes"
 ) || exit 1
@@ -190,7 +195,7 @@ guard 10; is_cfg 13=2 || fail "(e) restore #3 (4): $(showdiff)"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) not byte-identical to the original after the last restore"
 grep -q '"limits": {}' "$t/state/state.json" && ! grep -q cfg_sha "$t/state/state.json" || fail "(e) state not cleared: $(cat "$t/state/state.json")"
 [ ! -e "$t/heavy/PAUSE" ] || fail "(e) PAUSE not removed"
-grep -q "all runner limits and heavy slots restored" "$t/alert" || fail "(e) no final restore alert"
+grep -q "restored runner limit 13->6 (0 still lowered)" "$t/state/guard.log" || fail "(e) no final restore log"
 guard 10; cmp -s "$CFG" "$t/orig.toml" || fail "(e) extra low run changed the file"
 # a gone runner / limit already back gets dropped without a write
 reset; guard 150; guard 150; guard 150
@@ -237,25 +242,6 @@ cmp -s "$CFG" "$t/theirs.toml" || fail "(d) restored limits in a config changed 
 [ "$(grep -c 'changed by someone else' "$t/alert")" = 1 ] || fail "(d) mismatch alert repeated every run"
 ls "$t"/.config.toml.* >/dev/null 2>&1 && fail "(d) temp file left behind"
 
-# --- legacy: runners paused by older versions (state 'paused') are still resumed, one per run
-reset; echo '{"paused": [4, 5], "heavy_paused": true}' > "$t/state.seed"; mkdir -p "$t/state"; cp "$t/state.seed" "$t/state/state.json"
-guard 10; guard 10
-[ "$(cat "$FAKE_PUTS")" = "PUT runners/5 paused=false" ] || fail "legacy resume #1: $(cat "$FAKE_PUTS")"
-guard 10
-[ "$(tr '\n' ' ' < "$FAKE_PUTS")" = "PUT runners/5 paused=false PUT runners/4 paused=false " ] || fail "legacy resume #2: $(cat "$FAKE_PUTS")"
-cmp -s "$CFG" "$t/orig.toml" || fail "legacy resume touched config"
-
-# --- disk trigger: first run below threshold -> stage 1 + 2; 30..40 GB stays; >40 restores; load-high+disk-ok unchanged
-reset
-HOST_GUARD_DISK_FREE_GB=20 guard 10    # load low, disk 20 < 30, first run
-[ -e "$t/heavy/PAUSE" ] || fail "disk low: no PAUSE on first run"
-is_cfg 13=2 4=3 || fail "disk low: limits wrong: $(showdiff)"
-grep -q "ALERT: disk free 20.0 GB < 30" "$t/state/guard.log" || fail "no disk ALERT line in log"
-HOST_GUARD_DISK_FREE_GB=35 guard 10; HOST_GUARD_DISK_FREE_GB=35 guard 10
-[ -e "$t/heavy/PAUSE" ] && is_cfg 13=2 4=3 || fail "disk 35 (hysteresis band) restored"
-for _ in 1 2 3 4; do HOST_GUARD_DISK_FREE_GB=45 guard 10; done
-[ ! -e "$t/heavy/PAUSE" ] || fail "disk 45: PAUSE not removed"
-cmp -s "$CFG" "$t/orig.toml" || fail "disk 45: limits not restored: $(diff "$t/orig.toml" "$CFG" | head -4 | tr '\n' ' ')"
 reset; guard 150; guard 150
 [ -e "$t/heavy/PAUSE" ] && cmp -s "$CFG" "$t/orig.toml" || fail "load high + disk ok changed config at hi=2"
 grep -q "ALERT: disk" "$t/state/guard.log" && fail "disk ALERT with disk ok"
@@ -270,4 +256,5 @@ is_cfg 13=2 4=3 || fail "heavy: limits restored at load 65: $(showdiff)"
 rm -rf "$t/state" "$t/heavy"; guard 150; guard 150; guard 65
 HOST_GUARD_DISK_FREE_GB=20 guard 65; HOST_GUARD_DISK_FREE_GB=20 guard 65
 [ -e "$t/heavy/PAUSE" ] || fail "heavy: PAUSE removed while disk low"
-echo "host-guard-test: PASS"
+echo "host-guard-test: PASS (staged load and config compatibility)"
+python3 "$root/scripts/host-guard-disk-test.py" "$guard_sh"
