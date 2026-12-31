@@ -164,6 +164,9 @@ instrument_flock() {
   mkdir -p "$dir/instrumented-bin"
   cat > "$dir/instrumented-bin/flock" <<'SH'
 #!/usr/bin/env bash
+if [[ ${!#} == 8 && -n ${PROBE_STATUS:-} && $1 != -x ]]; then
+  touch "$PROBE_STATUS"
+fi
 if [[ $1 == -x && -n ${PROBE_MUTEX:-} ]]; then
   touch "$PROBE_MUTEX"
 fi
@@ -369,6 +372,129 @@ paused_legacy_cancel() {
   echo "paused-legacy-cancel: PASS"
 }
 
+pause_with_slow_progress() {
+  local pid released started
+  local HEAVY_DIR="$dir/slow-progress-slots"
+  mkdir "$HEAVY_DIR" "$dir/slow-progress-bin"
+  touch "$HEAVY_DIR/PAUSE"
+  cat > "$dir/slow-progress-bin/awk" <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == /proc/locks ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+else
+  exec "$REAL_AWK" "$@"
+fi
+SH
+  cat > "$dir/slow-progress-bin/setsid" <<'SH'
+#!/usr/bin/env bash
+if [[ ${4:-} == --queue-slot-status ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+  exit
+fi
+exec "$REAL_SETSID" "$@"
+SH
+  chmod +x "$dir/slow-progress-bin/"{awk,setsid}
+  REAL_AWK="$(command -v awk)" REAL_SETSID="$(command -v setsid)" \
+    PATH="$dir/slow-progress-bin:$PATH" PROGRESS_ENTERED="$dir/progress-entered" \
+    HEAVY_POLL=1 HEAVY_PROGRESS=60 setsid "$heavy_bin" bash -c 'echo "$EPOCHREALTIME" > "$1"' bash "$dir/started" \
+    >"$dir/slow-progress.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 6 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/progress-entered" ||
+    fail "waiter did not reach the progress read"
+  [ ! -e "$dir/started" ] || fail "waiter ran despite PAUSE"
+  released=$EPOCHREALTIME
+  rm "$HEAVY_DIR/PAUSE"
+  timeout 10 bash -c 'until [[ -s $1 ]]; do sleep 0.05; done' bash "$dir/started" ||
+    fail "waiter never started after PAUSE removal"
+  read -r started < "$dir/started"
+  awk -v released="$released" -v started="$started" 'BEGIN {
+    elapsed = started - released
+    printf "pause-with-slow-progress: %.3fs after PAUSE removal (limit 5s)\n", elapsed
+    exit !(elapsed >= 0 && elapsed < 5)
+  }' || fail "slow progress blocked admission after PAUSE removal"
+  wait "$pid" || fail "waiter exited unsuccessfully"
+  run_groups=()
+}
+
+queue_reporter_term() {
+  local pid reader status=0
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  instrument_flock
+  mkfifo "$dir/reporter-stderr"
+  setsid bash -c 'cat "$1"; echo EOF' bash "$dir/reporter-stderr" 7>&- >"$dir/reporter.out" &
+  reader=$!
+  run_groups+=("$reader")
+  PROBE_STATUS="$dir/status-entered" HEAVY_PROGRESS=60 setsid "$heavy_bin" true \
+    7>&- 2>"$dir/reporter-stderr" &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 5 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/status-entered" ||
+    fail "waiter did not reach the directory lock"
+  kill -TERM "$pid"
+  wait "$pid" || status=$?
+  unset 'run_groups[-1]'
+  [ "$status" -eq 143 ] || fail "queued waiter exited $status after TERM"
+  exec 7>&-
+  await_output '^EOF$' "$dir/reporter.out"
+  wait "$reader"
+  run_groups=()
+  if grep -q 'estimated queue position' "$dir/reporter.out"; then
+    fail "queue reporter printed after its waiter exited"
+  fi
+  echo "queue-reporter-term: PASS"
+}
+
+queue_reporter_rate() {
+  local pid count
+  mkdir -p "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  HEAVY_POLL=0.1 HEAVY_PROGRESS=1 setsid "$heavy_bin" true >"$dir/rate.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position' "$dir/rate.out"
+  sleep 5.5
+  count=$(grep -c 'estimated queue position' "$dir/rate.out")
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  run_groups=()
+  [ "$count" -ge 6 ] && [ "$count" -le 7 ] ||
+    fail "expected 6–7 queue reports, got $count"
+  echo "queue-reporter-rate ($count reports): PASS"
+}
+
+queue_reporter_lock_timeout() {
+  local status=0
+  mkdir -p "$HEAVY_DIR"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  timeout 8 "$heavy_bin" --queue-slot-status "$HEAVY_DIR" batch 1 7>&- || status=$?
+  exec 7>&-
+  [ "$status" -eq 1 ] || fail "directory lock probe exited $status, expected 1"
+  echo "queue-reporter-lock-timeout: PASS"
+}
+
+queue_free_slot() {
+  local pid
+  # PAUSE keeps an existing, unlocked slot available while the waiter reports.
+  touch "$HEAVY_DIR/PAUSE" "$HEAVY_DIR/batch1"
+  setsid "$heavy_bin" true >"$dir/free-slot.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position: queued 1 of 1 waiting, slots used 0/1' "$dir/free-slot.out"
+  rm "$HEAVY_DIR/PAUSE"
+  wait "$pid" || fail "free-slot waiter exited unsuccessfully"
+  run_groups=()
+  echo "queue-free-slot: PASS"
+}
+
 fifo_poll_cost() {
   local i mode=$1
   queue_fixture "poll-$mode"
@@ -524,6 +650,11 @@ case "${1:-}" in
   fifo-pause-before-ack) fifo_pause_before_ack; exit ;;
   fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
   paused-legacy-cancel) paused_legacy_cancel; exit ;;
+  pause-with-slow-progress) pause_with_slow_progress; exit ;;
+  queue-reporter-term) queue_reporter_term; exit ;;
+  queue-reporter-rate) queue_reporter_rate; exit ;;
+  queue-reporter-lock-timeout) queue_reporter_lock_timeout; exit ;;
+  queue-free-slot) mkdir "$HEAVY_DIR"; queue_free_slot; exit ;;
   fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
   fifo-poll-cost-saturated) fifo_poll_cost saturated; exit ;;
   fifo-killed-waiter) fifo_killed_waiter; exit ;;
@@ -630,6 +761,8 @@ for flag in --help -h; do
 done
 [ ! -e "$HEAVY_DIR/queue-batch.lock" ] || fail "help used the batch queue"
 rm "$HEAVY_DIR/PAUSE"
+
+queue_free_slot
 
 # Hold the only slot and queue a foreground run ahead of a detached run.
 exec 7>"$HEAVY_DIR/batch1"
@@ -772,6 +905,11 @@ fifo_concurrent_admission
 export PATH="$original_path"
 paused_legacy_cancel
 export PATH="$original_path"
+pause_with_slow_progress
+HEAVY_DIR="$dir/reporter-term-slots" queue_reporter_term
+export PATH="$original_path"
+HEAVY_DIR="$dir/reporter-rate-slots" queue_reporter_rate
+HEAVY_DIR="$dir/reporter-lock-slots" queue_reporter_lock_timeout
 fifo_poll_cost paused
 fifo_poll_cost saturated
 default_slots
