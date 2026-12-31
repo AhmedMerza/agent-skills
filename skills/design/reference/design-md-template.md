@@ -57,4 +57,8 @@ deviations: <none | list>.
 ## Don't
 
 - <3–5 lines, concrete: "no second accent", "no hex in pages — tokens only", "no gradient text">
+
+## Declined ideas
+
+- <date>: <idea the user said no to> — <their reason>. Not suggested again unless the reason changes.
 ```

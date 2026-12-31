@@ -355,6 +355,11 @@ A reviewed component with no motion (check as in Build mode step 7) gets a row t
 motion`, After `run animate`, Why: what the user loses (no feedback on the tap, content popping in).
 Don't write the motion yourself; `animate` owns it.
 
+## Editing an existing page: suggest what would make it better
+
+When the ask is done, look at the whole page and suggest at most three improvements, without applying
+them ([how](reference/screen-patterns.md#editing-an-existing-page--do-the-ask-then-say-what-would-make-the-page-better)).
+
 ## Checklist before you call it done
 
 - [ ] Text meets contrast minimums (4.5:1 body, 3:1 large/UI) in **every** theme the app ships, not just the default one.

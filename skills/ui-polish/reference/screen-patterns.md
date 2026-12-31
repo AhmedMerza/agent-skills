@@ -25,6 +25,37 @@ device you could not build (data missing) in the API contract table, not as a "l
 > | `Qty: 2` | stock meter with par tick, red/amber/green | "running low" without reading | `on_hand`, `par_level`, `severity` | `on_hand` only — add `par_level` |
 > | `Status: in_transit` | order stepper, date under each step | where it is and how long each step took | `stages[]`, `status_history[]` | status only |
 
+### Editing an existing page — do the ask, then say what would make the page better
+
+An edit adds its one button and leaves a crowded page crowded, because nobody looked at the whole.
+So on **every design edit to an existing page**, finish what was asked, then look at the rendered page
+as its main reader would, at the width they use, and check it against
+[key figures](#key-figures--the-format-follows-the-question),
+[working lists on a phone](#working-lists-on-a-phone-ops-dispatch-support) and
+[action hierarchy](#action-hierarchy-and-ergonomics-all-screens). End the reply with **at most three**
+improvements, biggest win first:
+
+> Done: added the Export button. This page could also be better:
+> 1. **Filters take 3 rows, so 2 orders fit on a phone.** Fold them into one button with a count.
+> 2. **"Late" looks like every other number.** Put it first.
+>
+> Want me to do either?
+
+- **Suggest, don't apply.** Moving, folding, removing or reordering what people use daily waits for a
+  yes. Showing a field with a better device in place is still applied, as in Suggest mode above.
+- **Each one names something seen or measured** (rows visible, taps, what is hidden) and what the
+  reader gains. "Could look more modern" is not a suggestion.
+- **Silence is a good result.** Nothing real to say, or the edit is a typo, copy or colour fix: say
+  nothing about the page.
+- **A declined idea stays declined.** Read the app's *Declined ideas* first; when the user says no, add
+  a line there (idea, date, their reason). It lives in the app's `DESIGN.md`, or in
+  `docs/design-decisions.md` when there is none: never create a `DESIGN.md` just for this, because its
+  presence means the app has a chosen identity. Raise an idea again only if the reason no longer holds,
+  and say so.
+- **A big change is shown, not described:** a before and after picture of the real page, then the ask.
+- **No user in the conversation** (a delegated task): put the list in the PR/MR description or the
+  report to the lead, never in the code.
+
 ### Field → device (the lookup)
 
 | The data is… | Don't show | Show |
@@ -400,6 +431,7 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] The API contract for each device is listed ([data-for-visuals.md](data-for-visuals.md)).
 - [ ] Mobile layout chosen per archetype (sheet, stacked cards, scrolling chips, bottom dock).
 - [ ] Working lists show 5–7 rows per phone screen; row actions are icons/swipe, not full buttons, and swipe is never the only way.
+- [ ] Editing an existing page: the ask is done, the whole page was looked at, and up to three measured improvements were suggested (or none were worth it); declined ideas were read first.
 - [ ] Phone lists: folded filters show their count and chips, problems show on closed rows, checkboxes only while selecting, occasional add forms open from a labelled button.
 - [ ] Every table has a remembered density toggle; people lists also have a remembered Table | Cards switch with identical fields in both.
 - [ ] Identity marks show the photo when there is one and fall back to tinted initials (also on a failed load); the line under a person's name is the phone, not the email.
