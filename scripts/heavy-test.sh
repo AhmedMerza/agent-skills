@@ -170,7 +170,7 @@ priority_order() {
       await_output 'queued 3 of 3 waiting' "$dir/waiter-3"
       ;;
     swap)
-      local link="$dir/installed-heavy" boot old_sequence
+      local link="$dir/installed-heavy" boot old_sequence real_heavy rollback="$dir/rollback-heavy"
       expected=$'2\n1'; last=1
       read -r boot < /proc/sys/kernel/random/boot_id
       # A pre-change foreground waiter can invoke the new registration helper
@@ -180,16 +180,30 @@ priority_order() {
       rmdir "$HEAVY_DIR/queue-batch.lock.ticket.$old_sequence.$$.0.$boot" ||
         fail "old registration did not create a normal ticket"
 
-      ln -s "$(realpath "$heavy_bin")" "$link"
+      real_heavy=$(realpath "$heavy_bin")
+      printf '#!/bin/sh\nexit 97\n' > "$rollback"
+      chmod +x "$rollback"
+      ln -s "$real_heavy" "$link"
+      ln -s "$rollback" "$link.next"
+      mkdir "$dir/swap-bin"
+      cat > "$dir/swap-bin/realpath" <<'SH'
+#!/bin/sh
+if [ "${2:-}" = "$SWAP_LINK" ]; then
+  mv -Tf "$SWAP_LINK.next" "$SWAP_LINK" || exit 1
+fi
+exec "$SWAP_REALPATH" "$@"
+SH
+      chmod +x "$dir/swap-bin/realpath"
+      SWAP_LINK="$link" SWAP_REALPATH="$(command -v realpath)" PATH="$dir/swap-bin:$PATH" \
+        timeout 5 "$link" true 7>&- >"$dir/swap-start.out" 2>&1 || status=$?
+      [ "$status" -eq 97 ] || fail "launch during rollback mixed executable versions (exit $status)"
+
+      ln -sfn "$real_heavy" "$link"
       enqueue 1 "$link" "$order"
       await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
       HEAVY_PRIORITY=1 enqueue 2 "$link" "$order"
       await_output 'queued 1 of 2 waiting.*\[priority\]' "$dir/waiter-2"
-      legacy_bin=${HEAVY_LEGACY_BIN:-$dir/rollback-heavy}
-      if [ -z "${HEAVY_LEGACY_BIN:-}" ]; then
-        printf '#!/bin/sh\nexit 97\n' > "$legacy_bin"
-        chmod +x "$legacy_bin"
-      fi
+      legacy_bin=${HEAVY_LEGACY_BIN:-$rollback}
       ln -s "$legacy_bin" "$link.next" && mv -Tf "$link.next" "$link" || fail "rollback swap failed"
       ;;
   esac

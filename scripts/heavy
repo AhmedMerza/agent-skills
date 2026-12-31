@@ -379,6 +379,12 @@ case "${1:-}" in
     ;;
 esac
 [ $# -gt 0 ] || usage_error
+# Start the waiter and its helpers from the same versioned executable. If a
+# swap raced our launch, exec the resolved version before publishing a ticket.
+queue_script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
+if [[ "$detached" == 0 && "$queue_script" != "${BASH_SOURCE[0]}" ]]; then
+  exec "$BASH" "$queue_script" "$@"
+fi
 priority_suffix=
 [[ ${HEAVY_PRIORITY:-0} == 1 ]] && priority_suffix=.
 unset HEAVY_PRIORITY
@@ -543,9 +549,6 @@ queue_sleep() {
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
 queue_lock="$dir/$qlock"
 ticket_prefix="$queue_lock.ticket."
-# Keep using this version for helpers if the install symlink is swapped
-# while a foreground run is waiting.
-queue_script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
 read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
 read_proc_stat "$$" || exit 1
 start_time=${proc_fields[19]}
