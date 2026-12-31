@@ -85,7 +85,7 @@ fs = {mount: free_gb(mount, override) for mount, override in (
     ('/', 'HOST_GUARD_DISK_FREE_GB'), ('/kingston', 'HOST_GUARD_KINGSTON_FREE_GB'))}
 (psi_cpu, psi_cpu60), (psi_io, psi_io60) = pressure('cpu'), pressure('io')
 
-def available_capacity():
+def available_capacity(elapsed):
     if fake_load:
         return (float(os.environ.get('HOST_GUARD_CPU_IDLE', 100 if load1 < LOW else 0)),
                 float(os.environ.get('HOST_GUARD_MEM_AVAILABLE_GB', 120)))
@@ -97,7 +97,7 @@ def available_capacity():
             fields = list(map(int, f.readline().split()[1:9]))
         total, idle = sum(fields), fields[3]
         st['cpu_ticks'] = [total, idle]
-        if previous_ticks is not None:
+        if previous_ticks is not None and 0 <= elapsed <= STAGE_SECONDS:
             total_delta = total - previous_ticks[0]
             idle_delta = idle - previous_ticks[1]
             if total_delta > 0 and 0 <= idle_delta <= total_delta:
@@ -170,28 +170,38 @@ try:
         raise ValueError('expected a JSON object')
     for field, expected in (
         ('limits', dict), ('disk_rules', dict), ('runner_pauses', dict), ('paused', list),
-        ('resume_stuck', dict), ('last_ramp', dict), ('last_sample_at', int),
+    ):
+        if field in st and type(st[field]) is not expected:
+            raise ValueError(f'invalid {field}')
+    for field, expected in (
+        ('resume_stuck', dict), ('last_sample_at', int),
         ('last_resume_at', int), ('last_high_at', int), ('high_seconds', int),
         ('heavy_quiet_since', int), ('lane_quiet_since', int),
     ):
         if field in st and type(st[field]) is not expected:
-            raise ValueError(f'invalid {field}')
+            del st[field]
+            alert(f'invalid {field} dropped from state')
     for runner, limit in st.get('limits', {}).items():
         if not runner.isdecimal() or type(limit) is not int or limit < 1:
             raise ValueError(f'invalid saved limit for runner {runner}')
     if 'last_ramp' in st:
         ramp = st['last_ramp']
         if (
-            not isinstance(ramp.get('runner'), str) or not ramp['runner'].isdecimal()
+            not isinstance(ramp, dict)
+            or not isinstance(ramp.get('runner'), str) or not ramp['runner'].isdecimal()
             or any(type(ramp.get(key)) is not int or ramp[key] < 1 for key in ('limit', 'restore_to'))
             or ('at' in ramp and type(ramp['at']) is not int)
         ):
-            raise ValueError('invalid last_ramp contents')
+            del st['last_ramp']
+            if not st.get('limits'):
+                st.pop('cfg_sha', None)
+            alert('invalid last_ramp dropped from state')
     if 'cpu_ticks' in st:
         ticks = st['cpu_ticks']
         if (not isinstance(ticks, list) or len(ticks) != 2
                 or any(type(tick) is not int for tick in ticks) or not 0 <= ticks[1] <= ticks[0]):
-            raise ValueError('invalid cpu_ticks')
+            del st['cpu_ticks']
+            alert('invalid cpu_ticks dropped from state')
     for runner, pause in st.get('runner_pauses', {}).items():
         if (
             not runner.isdecimal() or not isinstance(pause, dict)
@@ -227,7 +237,10 @@ st.setdefault('limits', {})   # {runner id (str): original limit}, in lowering o
 st.pop('lo', None)
 st.pop('hlo', None)
 st.pop('hi', None)
-cpu_idle, mem_available = available_capacity()
+# Use cron minute boundaries so launch jitter does not age a sample by an extra interval.
+previous_sample = st.get('last_sample_at', 0)
+elapsed = (sample_time // 60 - previous_sample // 60) * 60
+cpu_idle, mem_available = available_capacity(elapsed)
 P = procs()
 log(f'=== {now} load5={load} load1={load1} psi_cpu10={psi_cpu} psi_io10={psi_io} '
     f'psi_cpu60={psi_cpu60} psi_io60={psi_io60} idle_pct={cpu_idle} mem_available_gib={mem_available} '
@@ -252,10 +265,6 @@ pressure_measured = (
     or psi_cpu60 is not None and psi_cpu60 >= CPU_PSI60_MAX
 )
 load_high = load > HIGH and (load1 >= LOW or not psi_ok) and not capacity_ok and pressure_measured
-# Use cron minute boundaries for high-load timing so a second of launch jitter
-# does not delay a stage by a full cron interval.
-previous_sample = st.get('last_sample_at', sample_time)
-elapsed = (sample_time // 60 - previous_sample // 60) * 60
 last_high_at = st.get('last_high_at')
 if (capacity_ok or (load1 < LOW and psi_ok) or last_high_at is None
         or sample_time - last_high_at >= HIGH_EXPIRY or elapsed < 0):
@@ -624,7 +633,7 @@ for runner in list(stuck):
 
 if 'last_ramp' in st:
     ramp_at = st['last_ramp'].get('at', st.get('last_resume_at', 0))
-    if capacity_ok or not 0 <= sample_time - ramp_at < RAMP_SECONDS:
+    if capacity_ok or ramp_at != previous_sample or not 0 <= elapsed <= STAGE_SECONDS:
         st.pop('last_ramp')
         if not st['limits']:
             st.pop('cfg_sha', None)
