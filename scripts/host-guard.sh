@@ -266,14 +266,14 @@ if (load_high and st['hi'] >= 2) or st['disk_low']:
     # stage 1: stop granting new heavy slots (idempotent; running jobs continue)
     try:
         os.makedirs(os.path.dirname(HEAVY_PAUSE), exist_ok=True); open(HEAVY_PAUSE, 'a').close()
-        if not st['heavy_paused'] and st['hi'] >= 2:
+        if not st['heavy_paused'] and load_high and st['hi'] >= 2:
             alert(f'5-min load {load} > {HIGH:g} twice: stopped granting new heavy slots ({HEAVY_PAUSE}); runner limits untouched unless load stays high. Nothing killed')
         st['heavy_paused'] = True
     except OSError as e: log(f'  cannot create {HEAVY_PAUSE}: {e}')
 if ((load_high and st['hi'] >= 3) or st['disk_low']) and st['heavy_paused']:
     # stage 2: lower heavy lane limits (no runner is paused; every lane keeps >= 1 slot). 4th high run: more lanes.
     m = dict(TARGET)
-    if st['hi'] >= 4: m.update(TARGET_HIGH)
+    if load_high and st['hi'] >= 4: m.update(TARGET_HIGH)
     done = set_limits(m)
     if done:
         od = old_dev()
