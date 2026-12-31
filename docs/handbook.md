@@ -49,6 +49,9 @@ UI in the mix: `/design` before building → `/ui-polish` · `/animate` while �
 **Stopping mid-work / session getting long**
 `/handover-save` → `/clear` → `/handover-resume` (re-syncs drift before continuing)
 
+**Make it faster, even if it isn't slow**
+`/speed-up` — slices the wait, measures the floor of each slice, one proven change at a time. `/time-doctor` is for *our* waiting (builds, tests), `/ci-doctor` for pipelines; this one is for the product's speed.
+
 **Release** — `/changelog-generate` → tag
 **Shipped an API endpoint** — annotate the happy path → `/api-docs-complete` (the 401/429/403/422/500 you didn't write) → regenerate
 **Translations** — `/i18n-sync`
