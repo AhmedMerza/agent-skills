@@ -31,6 +31,12 @@ A cancelled run returns 143.
 Use HEAVY_PRIORITY=1 heavy <command...> for the owner's named top item only.
 It takes the next available slot in its regular lane ahead of normal waiters,
 in FIFO order with other priority runs. Host-guard pauses still apply.
+Owner runs (HEAVY_OWNER=1) ignore priority and keep their reserved slot
+and PAUSE exemption. Shared-lane priority admissions are logged to
+priority.log in $HEAVY_DIR (default /tmp/heavy-slots).
+
+A live priority waiter with a smaller HEAVY_BATCH_SLOTS can block normal
+batch waiters while slots outside its cap are free.
 EOF
 }
 
@@ -379,14 +385,15 @@ case "${1:-}" in
     ;;
 esac
 [ $# -gt 0 ] || usage_error
-# Start the waiter and its helpers from the same versioned executable. If a
-# swap raced our launch, exec the resolved version before publishing a ticket.
+# Resolve symlink swaps before publishing a ticket. Git can still replace a
+# working-tree executable at that path. Both old/new waiter and helper
+# combinations share the same locks and can use a legacy ticket.
 queue_script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
 if [[ "$detached" == 0 && "$queue_script" != "${BASH_SOURCE[0]}" ]]; then
   exec "$BASH" "$queue_script" "$@"
 fi
 priority_suffix=
-[[ ${HEAVY_PRIORITY:-0} == 1 ]] && priority_suffix=.
+[[ "$HEAVY_OWNER" != 1 && ${HEAVY_PRIORITY:-0} == 1 ]] && priority_suffix=.
 unset HEAVY_PRIORITY
 
 save_status() {
@@ -524,7 +531,7 @@ dir="${HEAVY_DIR:-/tmp/heavy-slots}"
 # audits, batches, builds ("batch", HEAVY_BATCH_SLOTS, default 3) — so a long batch never blocks a targeted test.
 if [ "$is_test" = 1 ]; then lane=test; pre=slot; qlock=queue.lock; n="${HEAVY_SLOTS:-8}"
 else lane=batch; pre=batch; qlock=queue-batch.lock; n="${HEAVY_BATCH_SLOTS:-3}"; fi
-if [[ "$HEAVY_OWNER" == 1 && -z "$priority_suffix" ]]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
+if [ "$HEAVY_OWNER" = 1 ]; then lane=owner; pre=owner; qlock=queue-owner.lock; n=1; fi
 poll="${HEAVY_POLL:-1}"
 numeric_poll=0
 busy_poll=$poll
@@ -565,7 +572,14 @@ while :; do
     *) exit 1 ;;
   esac
 done
-ticket="$ticket_prefix$sequence.$$.$start_time.$boot_id$priority_suffix"
+ticket="$ticket_prefix$sequence.$$.$start_time.$boot_id"
+# An old registration helper ignores the priority argument. Keep its ticket
+# and continue in FIFO order if the executable changed in place.
+if [[ -n "$priority_suffix" && -d "$ticket$priority_suffix" ]]; then
+  ticket+=$priority_suffix
+else
+  priority_suffix=
+fi
 
 queue_snapshot() {
   local entry
@@ -670,6 +684,13 @@ stop_queue_reporter
 if [ "$detached" = 0 ]; then trap - EXIT TERM INT; fi
 if [ -n "${poll_fd:-}" ]; then exec {poll_fd}>&-; fi
 echo "[heavy] $lane slot $acquired/$n acquired $(date +%T)" >&2
+if [ -n "$priority_suffix" ]; then
+  printf -v priority_command '%q ' "${args[@]}"
+  (
+    umask 077
+    printf '%(%FT%T%z)T pid=%s cwd=%q command=%s\n' -1 "$$" "$PWD" "${priority_command% }" >> "$dir/priority.log"
+  )
+fi
 if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
   save_status "started $(date +%s)"
 fi
