@@ -150,6 +150,12 @@ Skimmable — this is a merge decision, not an essay.
 ```
 ## Ship-check: <the change, one line>
 
+**Verdict: ✅ ship / 🔧 fix first / 🛑 reconsider** — <the decisive reason + the one thing to watch>
+
+**Human review: 👀 review <what, where> / 👁 glance at screenshots / ✅ not needed** — <the rule that triggered it, or why none did>
+
+**You need to:** <🔴/🟠 items for the user, each with when: before merge, after deploy, before go-live | nothing>
+
 **Problem it must solve:** <the original ask, one line — everything below is judged against this>
 
 **Missing / incomplete**
@@ -168,10 +174,6 @@ Skimmable — this is a merge decision, not an essay.
 **Regression journey** — <not applicable: presentational only | transition inventory + exact baseline → changed sequences for every branch, repeated/reversal result | incomplete: missing baseline/inventory row/branch/evidence>
 
 **Design audit** — <skipped: backend-only | ui-audit: score + P1s | ux-audit: High findings>  (UI diffs only)
-
-**Verdict: ✅ ship / 🔧 fix first / 🛑 reconsider** — <the decisive reason + the one thing to watch>
-
-**Human review: 👀 review <what, where> / 👁 glance at screenshots / ✅ not needed** — <the rule that triggered it, or why none did>
 ```
 
 ## Guardrails
@@ -183,4 +185,4 @@ Skimmable — this is a merge decision, not an essay.
 - **A clean ship-check is not sufficient evidence to merge.** It has cleared branches that review then found CRITICALs in. Say "✅ ship it" when it's true, but don't present it as the last word on a change you wrote yourself.
 - **Don't spawn reviewers here.** `/mr-review` runs five on the same diff minutes later; duplicating one costs ~55k tokens to re-find what it finds anyway.
 - **Restraint gate.** "✅ ship it" is a real verdict. Never invent a missing case or a marginal alternative to justify running the skill. If it's done, say so and hand back the one thing to watch.
-- **Decide, don't survey.** End on one merge verdict, not a neutral list of trade-offs.
+- **Decide, don't survey.** Give one merge verdict, at the top of the report, not a neutral list of trade-offs.

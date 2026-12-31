@@ -122,6 +122,8 @@ git clone https://github.com/AhmedMerza/agent-skills.git ~/agent-skills
 | Gemini CLI, `agy` | `~/.gemini/GEMINI.md` | `~/.gemini/skills`, `~/.gemini/config/skills` |
 | Qwen Code | `~/.qwen/QWEN.md` | `~/.qwen/skills` |
 
+**PR/MR description check (optional, Claude Code).** `scripts/mr-body-check.py` stops a PR/MR from being opened when its description has no "Read this first" section or is far over 250 visible words. To turn it on, add a `PreToolUse` hook with matcher `Bash` to `~/.claude/settings.json` that runs `python3 -IS <repo>/scripts/mr-body-check.py`. Test it with `scripts/mr-body-check-test.py`.
+
 Every command (`mr-create`, `mr-review`, `fix-review`, `mr-guide`, `commit`, `issue`, `claim`, `browse`, `checkpoint`, `handover-*`, `mr-approve/assign/list/merge/review-request/status`, `review`, `usage-week`) lives in `skills/` so every agent gets them; `commands/<name>.md` is a symlink to the same file for Claude. Some of their steps use Claude-specific helpers (`~/.claude/scripts`, parallel subagents); the installer places the scripts, and agents without subagents run those steps sequentially.
 
 Manual alternative (Claude Code only):
