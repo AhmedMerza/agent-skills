@@ -138,8 +138,10 @@ echo "(replay) 2026-12-31 sawtooth: $sawtooth"
 
     # A gap in sampling can expire the count even if the next reading is high.
     reset
-    for _ in 1 2 3; do HOST_GUARD_NOW=$((start + _ * 300)) guard 100 || fail "(sampling gap) setup"; done
-    HOST_GUARD_NOW=$((start + 60 * 60)) guard 100 || fail "(sampling gap) next high"
+    for minute in 0 5 10; do
+        HOST_GUARD_NOW=$((start + minute * 60)) guard 100 || fail "(sampling gap) setup"
+    done
+    HOST_GUARD_NOW=$((start + (minute + 60) * 60)) guard 100 || fail "(sampling gap) next high"
     is_cfg 13=2 4=3 || fail "(sampling gap) one high cut extra lanes after the hold expired"
 
     # Exactly LOW is in the hold band, so the next high is the second one.
