@@ -98,7 +98,8 @@ numbers, problems first ("3 Late | 2 No driver | 31/48 Delivered").
 - A bad count that grows with volume (late, failed, returned) is judged by its **rate**: when it is above
   usual the card says "3 · usually 1", and the detail says "6% late, usually 2%".
 - A queue waiting too long shows the age of its oldest item ("2 · oldest 25 min"), not a trend.
-- Progress through a known total is written with it ("31/48"), not a trend.
+- Progress through a known total is written with it ("31/48"), not a trend, over a thin progress bar
+  on the line where its neighbours carry their notes, so the column never looks unfinished.
 
 ### Every number is a door
 
