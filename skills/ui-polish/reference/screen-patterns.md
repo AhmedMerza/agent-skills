@@ -82,19 +82,23 @@ stay identical in every card, so the row still reads as one set.
 
 On a phone the lead is one card: the big number with its change and chart, then the other key figures
 in a small row inside the same card. All stay visible; never put them behind a swipe (a carousel
-showing "48 orders" hides "3 late"). With no trend to lead, the whole card is that one row.
+showing "48 orders" hides "3 late"). With no trend to lead, the whole card is that one row: three
+numbers, problems first ("3 Late | 2 No driver | 31/48 Delivered").
 
 **A comparison must be fair, and must earn its place.**
-- Add one only if it would change what the reader does. At most one chart per card; the other figures
-  get a few words, and their history opens on tap.
+- Add one only if it would change what the reader does. At most one chart per card; the other
+  figures' history opens on tap.
+- **A small note under a figure appears only when the figure is unusual or needs action.** On a normal
+  day it is gone, so when it shows it means "look here". Never a note that says nothing ("so far").
+- **Never show the same total twice:** "31/48 Delivered" replaces a separate "48 Orders" beside it.
 - A day still in progress compares with the **same time of day**, never with a finished day.
 - Where weekdays differ, compare with a **usual** one (average of the last four same weekdays), not
   a single day that may have been a holiday or a promotion. Name it: "↑ 12% vs a usual Thursday".
   Drop or relabel it when the past weeks are not usual (Ramadan, Eid, sales season, a new branch).
-- A bad count that grows with volume (late, failed, returned) is judged by its **rate**: the card says
-  "3 · usually 1", the detail says "6% late, usually 2%".
-- A queue waiting for action shows the age of its oldest item ("2 · oldest 25 min"), not a trend.
-- Progress through a known total shows the total ("31 of 48"), not a trend.
+- A bad count that grows with volume (late, failed, returned) is judged by its **rate**: when it is above
+  usual the card says "3 · usually 1", and the detail says "6% late, usually 2%".
+- A queue waiting too long shows the age of its oldest item ("2 · oldest 25 min"), not a trend.
+- Progress through a known total is written with it ("31/48"), not a trend.
 
 ### Every number is a door
 
@@ -384,7 +388,7 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] The page's one question is written down, and the first screenful answers it.
 - [ ] Every status, progress, quantity-vs-target and money-owed fact uses a device, not text.
 - [ ] The page's main reader is named and picks the lead number; the other key figures stay visible, none behind a swipe.
-- [ ] Every key figure has the comparison that helps its reader act (target, usual level, par, total, oldest waiting); an unfinished day is compared at the same time of day.
+- [ ] Every key figure has the comparison that helps its reader act (target, usual level, par, total, oldest waiting); an unfinished day is compared at the same time of day; small notes show only when something is unusual, and no total appears twice.
 - [ ] Each key figure's format follows its question (now / better? / trend / goal / standard / mix), and the question is printed on the card.
 - [ ] Movements show as waterfall bars, shares with counts as labelled share bars, short facts as stat columns, a few priced options as selectable cards.
 - [ ] Bulk tables: selection bar with count, counted actions, expanding never selects, side-panel edit with per-field "Edited", change and error counts, and a save button that counts what it saves.
