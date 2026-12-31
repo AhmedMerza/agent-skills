@@ -49,6 +49,7 @@ case "$1" in
 esac
 G
 chmod +x "$t/glab"; cp "$t/glab" "$t/bin/glab"
+printf '#!/usr/bin/env bash\n' > "$t/bin/ps"; chmod +x "$t/bin/ps"
 # config.toml shaped like the real one: runner ids and limits as on the host, fake tokens, sub-tables.
 mkcfg() { # args: id=limit overrides
   python3 - "$@" <<'P'
@@ -73,6 +74,89 @@ reset() { rm -rf "$t/state" "$t/heavy" "$t/alert"; : > "$FAKE_PUTS"; mkcfg > "$C
 is_cfg() { mkcfg "$@" > "$t/want.toml" || fail "mkcfg"; cmp -s "$CFG" "$t/want.toml"; }
 showdiff() { diff "$t/want.toml" "$CFG" | head -6 | tr '\n' ' '; }
 reset; mkcfg > "$t/orig.toml"
+
+# Replay timestamped load samples from guard.log at the incident's cron thresholds.
+# Start each window with a fresh fake config and feed each sample through the real guard.
+replay() {
+    local fixture="$root/scripts/fixtures/host-guard/$1.txt"
+    local marker day time sample epoch
+    [ -s "$fixture" ] || fail "empty replay fixture: $1"
+    reset
+    mkdir -p "$t/state"
+    while read -r marker day time sample; do
+        [ "$marker" = '===' ] && [[ "$sample" == load5=* ]] || fail "bad replay header in $1"
+        : > "$t/state/guard.log"
+        epoch=$(date -u -d "$day $time" +%s) || fail "bad replay timestamp in $1"
+        HOST_GUARD_HIGH=85 HOST_GUARD_LOW=70 HOST_GUARD_HEAVY_RESUME=70 HOST_GUARD_NOW="$epoch" guard "${sample#load5=}" ||
+            fail "guard failed on $1 sample $day $time"
+        awk -v time="$time" '
+            /^  ALERT: .*stopped granting new heavy slots/ {print time, "pause"}
+            /^  ALERT: .*lowered runner limits/ {print time, "cut"}
+            /^  ALERT: .*heavy slots resumed/ {print time, "resume"}
+            /^  restored runner limit/ {print time, "restore"}
+        ' "$t/state/guard.log"
+    done < "$fixture"
+}
+quiet=$(replay quiet) || fail "(replay) quiet night"
+[ -z "$quiet" ] || fail "(replay) 2026-12-30 quiet night acted: $quiet"
+echo "(replay) 2026-12-30 quiet night: no trip"
+
+restored=$(replay restore) || fail "(replay) restore window"
+[ "$restored" = $'02:02:01 pause\n02:07:01 cut\n02:17:01 resume\n02:17:01 restore\n02:22:01 restore' ] ||
+    fail "(replay) 2026-12-31 restore window: ${restored:-no events}"
+echo "(replay) 2026-12-31 restore window: $restored"
+
+sawtooth=$(replay sawtooth) || fail "(replay) sawtooth window"
+[ "$sawtooth" = $'03:12:01 pause\n03:52:01 cut' ] ||
+    fail "(replay) 2026-12-31 sawtooth: expected pause at 03:12:01 and cut at 03:52:01, got ${sawtooth:-no events}"
+echo "(replay) 2026-12-31 sawtooth: $sawtooth"
+
+(
+    export HOST_GUARD_HIGH=85 HOST_GUARD_LOW=70 HOST_GUARD_HEAVY_RESUME=70
+
+    # A fresh high after 65 minutes in the band starts counting at one again.
+    reset
+    start=1798686000
+    HOST_GUARD_NOW=$start guard 90 || fail "(expiry) initial high"
+    for minute in {5..65..5}; do
+        HOST_GUARD_NOW=$((start + minute * 60)) guard 75 || fail "(expiry) band at minute $minute"
+    done
+    HOST_GUARD_NOW=$((start + 70 * 60)) guard 90 || fail "(expiry) next high"
+    [ ! -e "$t/heavy/PAUSE" ] && [ ! -s "$t/alert" ] || fail "(expiry) a single fresh high paused heavy"
+    grep -q '"hi": 1,' "$t/state/state.json" || fail "(expiry) fresh high did not restart at one"
+
+    # A state from before timestamps cannot carry its high count forward.
+    reset; mkdir -p "$t/state"
+    echo '{"hi": 3}' > "$t/state/state.json"
+    guard 90 || fail "(legacy expiry) next high"
+    [ ! -e "$t/heavy/PAUSE" ] && is_cfg || fail "(legacy expiry) reused an undated high count"
+
+    # A gap in sampling can expire the count even if the next reading is high.
+    reset
+    for _ in 1 2 3; do HOST_GUARD_NOW=$start guard 100 || fail "(sampling gap) setup"; done
+    HOST_GUARD_NOW=$((start + 60 * 60)) guard 100 || fail "(sampling gap) next high"
+    is_cfg 13=2 4=3 || fail "(sampling gap) one high cut extra lanes after the hold expired"
+
+    # Exactly LOW is in the hold band, so the next high is the second one.
+    reset; guard 90; guard 70.0; guard 90
+    [ -e "$t/heavy/PAUSE" ] || fail "(LOW boundary) lost the high count at exactly LOW"
+
+    # After the cut, holding at three in the band must not repeat stage 2 or its alert.
+    reset; guard 100; guard 100; guard 100
+    is_cfg 13=2 4=3 || fail "(stage 2) setup did not cut runner limits"
+    cp "$t/alert" "$t/after-cut"
+    guard 75; guard 75
+    cmp -s "$t/alert" "$t/after-cut" || fail "(stage 2) in-band readings alerted after the cut"
+
+    # Leave the extra lanes eligible for a later cut, then exercise the disk-only path with hi=4 held.
+    HOST_GUARD_KEEP=3,5 guard 100
+    HOST_GUARD_DISK_FREE_GB=20 guard 75
+    is_cfg 13=2 4=3 || fail "(extra lanes) disk-only action used the held high count"
+    guard 100
+    is_cfg 13=2 4=3 3=1 5=1 || fail "(extra lanes) fresh high did not cut the extra lanes"
+) || exit 1
+
+reset
 
 # (a) stage 2 lowers exactly 13 6->2, 4 6->3 (#6 untouched by default); nothing else in the file changes; backup of the original
 guard 150                       # hi=1: nothing
