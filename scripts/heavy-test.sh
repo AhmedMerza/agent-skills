@@ -164,6 +164,9 @@ instrument_flock() {
   mkdir -p "$dir/instrumented-bin"
   cat > "$dir/instrumented-bin/flock" <<'SH'
 #!/usr/bin/env bash
+if [[ ${!#} == 8 && -n ${PROBE_STATUS:-} && $1 != -x ]]; then
+  touch "$PROBE_STATUS"
+fi
 if [[ $1 == -x && -n ${PROBE_MUTEX:-} ]]; then
   touch "$PROBE_MUTEX"
 fi
@@ -418,6 +421,80 @@ SH
   run_groups=()
 }
 
+queue_reporter_term() {
+  local pid reader status=0
+  mkdir "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  instrument_flock
+  mkfifo "$dir/reporter-stderr"
+  setsid bash -c 'cat "$1"; echo EOF' bash "$dir/reporter-stderr" 7>&- >"$dir/reporter.out" &
+  reader=$!
+  run_groups+=("$reader")
+  PROBE_STATUS="$dir/status-entered" HEAVY_PROGRESS=60 setsid "$heavy_bin" true \
+    7>&- 2>"$dir/reporter-stderr" &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 5 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/status-entered" ||
+    fail "waiter did not reach the directory lock"
+  kill -TERM "$pid"
+  wait "$pid" || status=$?
+  unset 'run_groups[-1]'
+  [ "$status" -eq 143 ] || fail "queued waiter exited $status after TERM"
+  exec 7>&-
+  await_output '^EOF$' "$dir/reporter.out"
+  wait "$reader"
+  run_groups=()
+  if grep -q 'estimated queue position' "$dir/reporter.out"; then
+    fail "queue reporter printed after its waiter exited"
+  fi
+  echo "queue-reporter-term: PASS"
+}
+
+queue_reporter_rate() {
+  local pid count
+  mkdir -p "$HEAVY_DIR"
+  touch "$HEAVY_DIR/PAUSE"
+  HEAVY_POLL=0.1 HEAVY_PROGRESS=1 setsid "$heavy_bin" true >"$dir/rate.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position' "$dir/rate.out"
+  sleep 5.5
+  count=$(grep -c 'estimated queue position' "$dir/rate.out")
+  kill -TERM "$pid"
+  wait "$pid" 2>/dev/null || true
+  run_groups=()
+  [ "$count" -ge 6 ] && [ "$count" -le 7 ] ||
+    fail "expected 6–7 queue reports, got $count"
+  echo "queue-reporter-rate ($count reports): PASS"
+}
+
+queue_reporter_lock_timeout() {
+  local status=0
+  mkdir -p "$HEAVY_DIR"
+  exec 7<"$HEAVY_DIR"
+  flock 7
+  timeout 8 "$heavy_bin" --queue-slot-status "$HEAVY_DIR" batch 1 7>&- || status=$?
+  exec 7>&-
+  [ "$status" -eq 1 ] || fail "directory lock probe exited $status, expected 1"
+  echo "queue-reporter-lock-timeout: PASS"
+}
+
+queue_free_slot() {
+  local pid
+  # PAUSE keeps an existing, unlocked slot available while the waiter reports.
+  touch "$HEAVY_DIR/PAUSE" "$HEAVY_DIR/batch1"
+  setsid "$heavy_bin" true >"$dir/free-slot.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  await_output 'estimated queue position: queued 1 of 1 waiting, slots used 0/1' "$dir/free-slot.out"
+  rm "$HEAVY_DIR/PAUSE"
+  wait "$pid" || fail "free-slot waiter exited unsuccessfully"
+  run_groups=()
+  echo "queue-free-slot: PASS"
+}
+
 fifo_poll_cost() {
   local i mode=$1
   queue_fixture "poll-$mode"
@@ -574,6 +651,10 @@ case "${1:-}" in
   fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
   paused-legacy-cancel) paused_legacy_cancel; exit ;;
   pause-with-slow-progress) pause_with_slow_progress; exit ;;
+  queue-reporter-term) queue_reporter_term; exit ;;
+  queue-reporter-rate) queue_reporter_rate; exit ;;
+  queue-reporter-lock-timeout) queue_reporter_lock_timeout; exit ;;
+  queue-free-slot) mkdir "$HEAVY_DIR"; queue_free_slot; exit ;;
   fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
   fifo-poll-cost-saturated) fifo_poll_cost saturated; exit ;;
   fifo-killed-waiter) fifo_killed_waiter; exit ;;
@@ -680,6 +761,8 @@ for flag in --help -h; do
 done
 [ ! -e "$HEAVY_DIR/queue-batch.lock" ] || fail "help used the batch queue"
 rm "$HEAVY_DIR/PAUSE"
+
+queue_free_slot
 
 # Hold the only slot and queue a foreground run ahead of a detached run.
 exec 7>"$HEAVY_DIR/batch1"
@@ -823,6 +906,10 @@ export PATH="$original_path"
 paused_legacy_cancel
 export PATH="$original_path"
 pause_with_slow_progress
+HEAVY_DIR="$dir/reporter-term-slots" queue_reporter_term
+export PATH="$original_path"
+HEAVY_DIR="$dir/reporter-rate-slots" queue_reporter_rate
+HEAVY_DIR="$dir/reporter-lock-slots" queue_reporter_lock_timeout
 fifo_poll_cost paused
 fifo_poll_cost saturated
 default_slots

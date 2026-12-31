@@ -156,7 +156,7 @@ fi
 if [[ ${1:-} == --queue-slot-status ]]; then
   dir=$2 pre=$3 n=$4 used=0
   exec 8<"$dir" || exit 1
-  flock 8 || exit 1
+  flock -w 5 8 || exit 1
   for ((slot = 1; slot <= n; slot++)); do
     slot_file="$dir/$pre$slot"
     [ -e "$slot_file" ] || continue
@@ -213,6 +213,12 @@ finish_cancel() {
   done
 }
 
+# Drop a pending report without waiting for its sampling process.
+stop_queue_reporter() {
+  kill -KILL %queue_status 2>/dev/null || true
+  disown %queue_status 2>/dev/null || true
+}
+
 cancel_detached() {
   trap '' TERM
   kill -TERM -- "-$$"
@@ -248,7 +254,7 @@ case "${1:-}" in
     shift 2
     script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
     identity=$(run_identity "$$") || exit 1
-    trap 'rc=$?; exec 8>&- 9>&-; printf "%s\n" "$rc" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"' EXIT
+    trap 'rc=$?; stop_queue_reporter; exec 8>&- 9>&-; printf "%s\n" "$rc" > "$run.rc.tmp" && mv -f -- "$run.rc.tmp" "$run.rc"' EXIT
     trap cancel_detached TERM
     export HEAVY_STATUS_FILE="$run.status"
     printf '%s\n' "$identity" > "$run.identity" &&
@@ -564,6 +570,12 @@ no_earlier_tickets=0
 next_report=$SECONDS
 pause_file="$dir/PAUSE"
 if [ "$lane" = owner ]; then pause_file=; fi
+reporter_pid=
+if [ "$detached" = 0 ]; then
+  trap stop_queue_reporter EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+fi
 while :; do
   delay=$busy_poll
   if [[ -n "$pause_file" && -e "$pause_file" ]]; then
@@ -610,17 +622,17 @@ while :; do
   if [ "$SECONDS" -ge "$next_report" ]; then
     # At most one reporter per waiter. It holds no admission descriptors
     # and a slow snapshot, kernel read or write cannot delay the next poll.
-    if ! jobs %queue_status >/dev/null 2>&1; then
+    if [ -z "$reporter_pid" ] || ! kill -0 "$reporter_pid" 2>/dev/null; then
       queue_status >/dev/null &
+      reporter_pid=$!
     fi
     next_report=$((SECONDS + progress))
   fi
   queue_sleep "$delay"
 done
 
-# Drop a pending report without waiting for its sampling process.
-kill -KILL %queue_status 2>/dev/null || true
-disown %queue_status 2>/dev/null || true
+stop_queue_reporter
+if [ "$detached" = 0 ]; then trap - EXIT TERM INT; fi
 if [ -n "${poll_fd:-}" ]; then exec {poll_fd}>&-; fi
 echo "[heavy] $lane slot $acquired/$n acquired $(date +%T)" >&2
 if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
