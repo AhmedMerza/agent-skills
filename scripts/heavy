@@ -246,7 +246,7 @@ case "${1:-}" in
         echo "[heavy] cannot reserve $run.pid; choose a fresh run name" >&2
         exit 1
       fi
-      for suffix in log identity rc status pid.tmp rc.tmp status.tmp; do
+      for suffix in log identity rc status status.queued pid.tmp rc.tmp status.tmp status.queued.tmp; do
         if [[ -e "$run.$suffix" || -L "$run.$suffix" ]]; then
           rm -f -- "$run.pid"
           echo "[heavy] state already exists for $name; choose a fresh run name" >&2
@@ -313,8 +313,10 @@ case "${1:-}" in
         echo "[heavy] still running/queued, call --wait again"
         exit 124
       fi
-      if [ "$SECONDS" -ge "$next_report" ] && [ -f "$run.status" ]; then
-        read -r status < "$run.status"
+      status_file="$run.status"
+      if [ ! -f "$status_file" ]; then status_file="$run.status.queued"; fi
+      if [ "$SECONDS" -ge "$next_report" ] && [ -f "$status_file" ]; then
+        read -r status < "$status_file"
         case "$status" in
           started\ *) echo "[heavy] running for $(($(date +%s) - ${status#started }))s" ;;
           *) echo "[heavy] $status" ;;
@@ -519,6 +521,7 @@ queue_snapshot() {
 
 queue_status() {
   local device major minor device_key slot slot_keys= used message
+  queue_snapshot
   device=$(stat -Lc %d -- "$dir/$qlock") || return
   # Decode Linux dev_t for the device:inode keys in /proc/locks.
   major=$(((device >> 8) & 0xfff))
@@ -529,7 +532,10 @@ queue_status() {
       slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
     fi
   done
-  used=$(awk -v slots="$slot_keys" '
+  # The read can outlive the reporter when the kernel stalls. Give it
+  # only the sampling pipe so it cannot keep the caller's output open.
+  used=$(exec 2>/dev/null
+    exec awk -v slots="$slot_keys" '
     BEGIN {
       count = split(slots, keys)
       for (i = 1; i <= count; i++) slot[keys[i]] = 1
@@ -537,9 +543,13 @@ queue_status() {
     $2 == "FLOCK" && $6 in slot { used++ }
     END { print used + 0 }
   ' /proc/locks)
+  [ -d "$ticket" ] || return
   message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"
   echo "[heavy] $message" >&2
-  save_status "$message"
+  if [ -n "${HEAVY_STATUS_FILE:-}" ]; then
+    # A late report cannot overwrite the authoritative started status.
+    HEAVY_STATUS_FILE="$HEAVY_STATUS_FILE.queued" save_status "$message"
+  fi
 }
 
 head_said=0
@@ -592,13 +602,19 @@ while :; do
     if [ "$status" -eq 0 ]; then break; fi
   fi
   if [ "$SECONDS" -ge "$next_report" ]; then
-    queue_snapshot
-    queue_status
+    # At most one reporter per waiter. It holds no admission descriptors
+    # and a slow snapshot, kernel read or write cannot delay the next poll.
+    if ! jobs %queue_status >/dev/null 2>&1; then
+      queue_status >/dev/null &
+    fi
     next_report=$((SECONDS + progress))
   fi
   queue_sleep "$delay"
 done
 
+# Drop a pending report without waiting for its sampling process.
+kill -KILL %queue_status 2>/dev/null || true
+disown %queue_status 2>/dev/null || true
 if [ -n "${poll_fd:-}" ]; then exec {poll_fd}>&-; fi
 echo "[heavy] $lane slot $acquired/$n acquired $(date +%T)" >&2
 if [ -n "${HEAVY_STATUS_FILE:-}" ]; then

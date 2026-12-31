@@ -369,6 +369,44 @@ paused_legacy_cancel() {
   echo "paused-legacy-cancel: PASS"
 }
 
+pause_with_slow_progress() {
+  local pid released started
+  local HEAVY_DIR="$dir/slow-progress-slots"
+  mkdir "$HEAVY_DIR" "$dir/slow-progress-bin"
+  touch "$HEAVY_DIR/PAUSE"
+  cat > "$dir/slow-progress-bin/awk" <<'SH'
+#!/usr/bin/env bash
+if [[ ${!#} == /proc/locks ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+else
+  exec "$REAL_AWK" "$@"
+fi
+SH
+  chmod +x "$dir/slow-progress-bin/awk"
+  PATH="$dir/slow-progress-bin:$PATH" PROGRESS_ENTERED="$dir/progress-entered" REAL_AWK="$(command -v awk)" \
+    HEAVY_POLL=1 HEAVY_PROGRESS=60 setsid "$heavy_bin" bash -c 'echo "$EPOCHREALTIME" > "$1"' bash "$dir/started" \
+    >"$dir/slow-progress.out" 2>&1 &
+  pid=$!
+  run_groups+=("$pid")
+  timeout 6 bash -c 'until [[ -e $1 ]]; do sleep 0.05; done' bash "$dir/progress-entered" ||
+    fail "waiter did not reach the progress read"
+  [ ! -e "$dir/started" ] || fail "waiter ran despite PAUSE"
+  released=$EPOCHREALTIME
+  rm "$HEAVY_DIR/PAUSE"
+  timeout 10 bash -c 'until [[ -s $1 ]]; do sleep 0.05; done' bash "$dir/started" ||
+    fail "waiter never started after PAUSE removal"
+  read -r started < "$dir/started"
+  awk -v released="$released" -v started="$started" 'BEGIN {
+    elapsed = started - released
+    printf "pause-with-slow-progress: %.3fs after PAUSE removal (limit 5s)\n", elapsed
+    exit !(elapsed >= 0 && elapsed < 5)
+  }' || fail "slow progress blocked admission after PAUSE removal"
+  wait "$pid" || fail "waiter exited unsuccessfully"
+  run_groups=()
+}
+
 fifo_poll_cost() {
   local i mode=$1
   queue_fixture "poll-$mode"
@@ -524,6 +562,7 @@ case "${1:-}" in
   fifo-pause-before-ack) fifo_pause_before_ack; exit ;;
   fifo-concurrent-admission) fifo_concurrent_admission; exit ;;
   paused-legacy-cancel) paused_legacy_cancel; exit ;;
+  pause-with-slow-progress) pause_with_slow_progress; exit ;;
   fifo-poll-cost-paused) fifo_poll_cost paused; exit ;;
   fifo-poll-cost-saturated) fifo_poll_cost saturated; exit ;;
   fifo-killed-waiter) fifo_killed_waiter; exit ;;
@@ -772,6 +811,7 @@ fifo_concurrent_admission
 export PATH="$original_path"
 paused_legacy_cancel
 export PATH="$original_path"
+pause_with_slow_progress
 fifo_poll_cost paused
 fifo_poll_cost saturated
 default_slots
