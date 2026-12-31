@@ -137,7 +137,7 @@ cannot rescue a poor model or flat light.
 - **Do not turn a technique up because it is on the list.** Blown-out glow and milky haze were the
   faults that sank scenes in blind judging. Lamps keep their shape and colour; the near scenery keeps
   its dark tones. Check every place and time of day, not only the best view.
-- **Outdoor worlds (river, forest, town, voxel):** this table was measured on an indoor scene. Outdoors,
+- **Outdoor worlds (river, forest, town, voxel):** this table was measured on one neon night product scene. Outdoors,
   pasting in a list of technique names gave no reliable gain over simply asking for realism (nine
   builds, 2026-12-31: better on one scene, worse on the other). Shadows, light beams, reflections and
   the grade changed the picture most, for better or worse. Judge the screenshots, not the list.
