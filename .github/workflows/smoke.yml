@@ -27,6 +27,8 @@ jobs:
             python3 -m py_compile "$f" || fail=1
           done < <(find scripts skills kimi-skills -name '*.py' -type f)
           exit $fail
+      - name: Test the MR screenshot script
+        run: python3 -I scripts/mr-shots-test.py
       - name: Self-test the waste readers
         run: |
           python3 -I skills/time-doctor/scripts/time_waste.py --self-test
