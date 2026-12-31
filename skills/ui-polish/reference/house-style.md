@@ -36,8 +36,8 @@ rather than poured into identical cards.
    lets the backdrop decide legibility: measure text on the lightest and darkest spot behind a card.
    Small accent-coloured text uses a contrast-fixed `--accent-text`, never the raw accent (the reference app's
    `#7367F0` is 3.8:1 on light glass — fine as a fill, too low for text). **The same goes for every
-   status tone**: each has a bright for fills/dots and a per-theme *text* tone (web: `--good #28670c`,
-   `--warning #7d5300`, `--bad #9e2f19` on light). Bright amber/green/cyan text on light glass
+   status tone**: each has a bright for fills/dots and a per-theme *text* tone (web: `--house-good-text #1f6b3a`,
+   `--house-warn-text #7a5200`, `--house-bad-text #a03324` on light). Bright amber/green/cyan text on light glass
    measured 1.1–1.8:1 in an ops admin app — a fixed "not theme-dependent" status palette is the bug.
    Keep the backdrop's darkest stop light enough that text tones still clear 4.5:1 over it.
 4. **Blur is for surfaces, not rows.** Cards, bars, sheets, dialogs. Never per table row or list
@@ -148,12 +148,14 @@ see animate's "Page entrance" section.
 ## Accent variants (same system, different mood)
 
 Token swaps only — the rules above don't change. Pick one per product; contrast-check the
-light-mode text tone of each.
+light-mode text tone of each. A new consumer app whose subject has a colour of its own (a pool, sleep,
+food) uses that for ground and accent instead of a row here: in blind one-change pairs, all eight AI
+votes preferred pool blue to cream and teal on a swimming app.
 
 | Variant | Light bg / text / accent | Dark bg / accent | Surface |
 | --- | --- | --- | --- |
-| Teal editorial (default) | `#f7f6f2` / `#161a19` / `#0b7a73` | `#111514` / `#3cc2b5` | solid work surfaces, glass chrome |
-| Terracotta (warm, retail) | `#e7e0d6` / `#1d1a16` / `#ad4622` | `#1c1916` / `#f0a07a` | glass over a photo |
-| Navy pastel (ops, stock) | `#e8ecf6` / `#121a2e` / ember `#c21f37` | `#0a1222` / `#eeb2a3` | glass, pastel status gradients |
+| Teal editorial (default) | `#f4f1ea` / `#1b1a17` / `#0b7a73` | `#171412` / `#3cc2b5` | solid work surfaces, glass chrome |
+| Terracotta (warm, retail; not for screens that show late, failed or error states: too close to the status red) | `#e7e0d6` / `#1d1a16` / `#ad4622` | `#1c1916` / `#f0a07a` | glass over a photo |
+| Navy pastel (ops, stock) | `#e8ecf6` / `#121a2e` / plum `#8e2a6b` | `#0a1222` / `#e3a9cf` | glass, pastel status gradients |
 | Violet glass | `#E9ECE7` / ink / `#7367F0` | `#111513` / `#7367F0` | glass |
 | Mono (ERP, dense) | `#efefec` / `#111` / black primary | `#0b0b0b` / white primary | glass cards, solid drawer |

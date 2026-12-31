@@ -42,11 +42,14 @@ Keep the kit a separate, self-contained change: copy and wire it before the scre
 mix screen code into it, so it can be its own commit when the user commits (commits need the
 user's yes). Name it in the final message: "house starter applied, accent X".
 
-## Swap these, nothing else
+## Swap these colours, nothing else
 
 The four values marked `SWAP` (light and dark) in `tokens.css` + `house.js`, or in
 `house_theme.dart`: **ground, accent, accent-as-text, text-on-accent**. Take them from the
-app's existing brand colour, or from a row of house-style "Accent variants". Then re-measure:
+app's existing brand colour. **A new consumer app without one takes ground and accent from what it
+is about** (water, sleep, food), and the warm neutrals, ink, shadows and backdrop glows move to that
+hue too; cream with rust is the reflex to avoid. Work tools, and subjects with no colour of their
+own, take a row of house-style "Accent variants". Then re-measure:
 `python3 skills/design/scripts/palette.py contrast <text>:<ground> …` — every pair ≥ 4.5:1. A
 deep-blue dark mode also needs the two backdrop glow colours changed to blue.
 
@@ -57,7 +60,8 @@ Check each on a screenshot (phone and desktop, light and dark, en and ar), not i
 1. **Fonts loaded, proven** — Urbanist for Latin, IBM Plex Sans Arabic for Arabic; not system
    fonts or Roboto. A missing file falls back silently, so prove it: web `await checkHouseFonts()`
    returns `[]` in the running page; Flutter `house_fonts_test.dart` passes.
-2. **Ground** is the tinted paper (or warm/deep-blue dark) with the fixed backdrop, on the whole
+2. **Ground** is the tinted paper (or warm/deep-blue dark; in a new consumer app, a pale tint of
+   the subject's own colour) with the fixed backdrop, on the whole
    page at any scroll length; never plain white or grey, never a gradient that ends part-way down.
 3. **Cards** use the house surface: rim + long soft shadow, radius 20–24, no border colour.
 4. **Status** is a tonal pill with an icon; text is the per-theme tone of the same hue.
