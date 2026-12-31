@@ -82,6 +82,8 @@ Adapted from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (@
 | Uppercase, wide-tracked section labels | Sentence case, normal tracking (and caps do nothing in Arabic) |
 | Off-grid spacing (6, 10, 13, 18) | 4px grid; equal gaps for equal things |
 | Hard-coded radii | Theme radius tokens; nested radius = outer minus padding, minimum 4 |
+| Product grid that letterboxes: a photo of a real place between white bars, beside clean cut-outs | One treatment per kind of photo. Cut-outs sit whole on the tile's ground with room around them, clear of the overlaid buttons; a photo of a real place sits whole on its own flat edge colour, or fills the tile only when cropping cannot cut the product. Judge the kind from the photo's edge pixels, not its file extension. Check on a real category page: demo data is all cut-outs |
+| Accent fill on a price, a count or a label nobody can press | The accent goes on the action beside it; the price is plain ink (a sale price may use the sale colour). In a grid of many cards the repeated add buttons stay neutral |
 | Mixed number formats ($48,210 vs $124,860.40) | One format per column; tabular figures for numbers that line up |
 | Emoji in pills, counts or badges; "New", "PRO" or "Beta" badges with emoji | Plain text or one icon from the set |
 | Greeting headlines ("Welcome back!"), `!` in UI text, hype words | State the content; no exclamation marks |
