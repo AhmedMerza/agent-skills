@@ -10,6 +10,7 @@ In an existing app, its own kit, tokens and sibling screens win over any rule he
 
 - **Pure `#000000` black**: Use off-black, dark charcoal, or tinted dark (`#0a0a0a`, `#121212`, dark navy)
 - **Purple/blue "AI gradient" aesthetic**: The most common AI design fingerprint. Use neutral bases with a single considered accent
+- **Cream ground with a rust or terracotta accent, picked by reflex**: The fingerprint that followed the purple gradient, worse with a serif title. In a new consumer app, take ground and accent from what the app is about (water, sleep, food). Not a reason to restyle an app that already has its look
 - **Oversaturated accent colors**: Keep saturation below 80%. Desaturate to blend with neutrals
 - **More than one accent color**: Pick one. Consistency beats variety
 - **Mixing warm and cool grays**: Stick to one gray family, tint all grays with a consistent hue
