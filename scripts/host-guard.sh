@@ -2,7 +2,7 @@
 # host-guard — load guard for the shared dev host. Run from cron every 5 min. NEVER kills anything.
 #  * every run: append 5-min load + top 15 processes (cpu, age, cwd, user) to ~/.local/state/host-guard/guard.log
 #  * 5-min load > HIGH (100) increments the high count, and load < LOW (60) resets it. The count holds between
-#    those thresholds (inclusive). 2 high runs -> stage 1: stop granting NEW heavy slots (touch
+#    those thresholds (inclusive) until 60 min after the last high reading. 2 high readings -> stage 1: stop granting NEW heavy slots (touch
 #    $HEAVY_DIR/PAUSE, default /tmp/heavy-slots; running jobs continue). 3rd high run, stage 1 in place ->
 #    stage 2: LOWER the `limit = N` of heavy runner lanes in config.toml (HOST_GUARD_CONFIG, default
 #    ~/.gitlab-runner/config.toml; gitlab-runner reloads it on change). Never pauses a runner, never raises a limit,
@@ -24,6 +24,7 @@
 #    (disk fills in minutes), ALERT line in the log. Resume needs load low AND disk free > MIN + 10 GB. Never deletes files.
 # Disable: `touch ~/.local/state/host-guard/DISABLED` (runs exit at once) or remove its crontab line.
 # Env overrides (tests): HOST_GUARD_{HEAVY_RESUME,DISK_MOUNT,DISK_MIN_GB,DISK_FREE_GB (fake free GB),HIGH,LOW,LOAD,STATE_DIR,ALERT_FILE,NOTIFY=0,GLAB,KEEP,CONFIG,LIMITS,LIMITS_HIGH}, HEAVY_DIR; GITLAB_HOST for glab
+# HOST_GUARD_NOW sets the replay time as epoch seconds when HOST_GUARD_LOAD is set.
 set -u
 SD="${HOST_GUARD_STATE_DIR:-$HOME/.local/state/host-guard}"
 # Test mode (simulated load / custom state dir) must never reach the real GitLab: require the fake glab.
@@ -55,8 +56,10 @@ GLAB = os.environ.get('HOST_GUARD_GLAB', 'glab'); HEAVY_PAUSE = os.path.join(os.
 ALERT = os.environ.get('HOST_GUARD_ALERT_FILE', '/srv/dev/projects/.claude/lead-xeroz-pos/HOST-LOAD-ALERT')
 DISK_MOUNT = os.environ.get('HOST_GUARD_DISK_MOUNT', '/'); DISK_MIN = float(os.environ.get('HOST_GUARD_DISK_MIN_GB', 30))
 logp = os.path.join(sd, 'guard.log'); stp = os.path.join(sd, 'state.json')
-now = time.strftime('%F %T')
-load = float(os.environ.get('HOST_GUARD_LOAD') or open('/proc/loadavg').read().split()[1])
+fake_load = os.environ.get('HOST_GUARD_LOAD')
+sample_time = int(os.environ.get('HOST_GUARD_NOW') or time.time()) if fake_load else int(time.time())
+now = time.strftime('%F %T', time.localtime(sample_time))
+load = float(fake_load or open('/proc/loadavg').read().split()[1])
 try: disk = float(os.environ.get('HOST_GUARD_DISK_FREE_GB') or shutil.disk_usage(DISK_MOUNT).free / 2**30)
 except OSError: disk = None
 if os.path.exists(logp) and os.path.getsize(logp) > 5_000_000: os.replace(logp, logp + '.1')
@@ -87,10 +90,12 @@ for p in P[:15]:
     log(f'  pid={p["pid"]} user={p["user"]} cpu={p["cpu"]:.0f}% age={p["age"]//3600}h{p["age"]%3600//60:02d}m cwd={p["cwd"]} :: {p["args"]}')
 
 load_high = load > HIGH
+last_high_at = st.get('last_high_at')
+if load < LOW or last_high_at is None or sample_time - last_high_at >= 60 * 60:
+    st['hi'] = 0
 if load_high:
     st['hi'] += 1
-elif load < LOW:
-    st['hi'] = 0
+    st['last_high_at'] = sample_time
 st['lo'] = st['lo'] + 1 if load < LOW else 0
 st['hlo'] = st['hlo'] + 1 if load < HRES else 0
 
@@ -275,13 +280,15 @@ if ((load_high and st['hi'] >= 3) or st['disk_low']) and st['heavy_paused']:
     m = dict(TARGET)
     if load_high and st['hi'] >= 4: m.update(TARGET_HIGH)
     done = set_limits(m)
+    reason = (f'{st["hi"]} high readings (count held between {LOW:g} and {HIGH:g})'
+              if load_high and st['hi'] >= 3 else 'disk space low')
     if done:
         od = old_dev()
         extra = ''.join(f'; dev server pid={p["pid"]} {p["age"]//86400}d cpu={p["cpu"]:.0f}% cwd={p["cwd"]}' for p in od[:8])
         ch = ', '.join(f'#{i} {o}->{n}' for i, o, n in done)
-        alert(f'5-min load {load} > {HIGH:g} {st["hi"]} runs: lowered runner limits {ch} in {CFG} (restored one per run when load < {LOW:g} twice). Nothing paused or killed{extra}')
+        alert(f'{reason}: lowered runner limits {ch} in {CFG} (restored one per run when load < {LOW:g} twice). Nothing paused or killed{extra}')
     elif st['hi'] == 3 and not st['disk_low']:
-        alert(f'5-min load {load} > {HIGH:g} 3 runs; no runner limit left to lower (already lowered: {st["limits"]}; HOST_GUARD_KEEP and limit 1 are never lowered)')
+        alert(f'{reason}; no runner limit left to lower (already lowered: {st["limits"]}; HOST_GUARD_KEEP and limit 1 are never lowered)')
 elif st['lo'] >= 2 and not st['disk_low'] and (st['paused'] or st['limits'] or st['heavy_paused']):
     # Staggered: ONE runner per run, legacy paused runners first. A load spike stops restores.
     done = []
