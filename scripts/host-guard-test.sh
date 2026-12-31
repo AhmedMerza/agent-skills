@@ -49,6 +49,7 @@ case "$1" in
 esac
 G
 chmod +x "$t/glab"; cp "$t/glab" "$t/bin/glab"
+printf '#!/usr/bin/env bash\n' > "$t/bin/ps"; chmod +x "$t/bin/ps"
 # config.toml shaped like the real one: runner ids and limits as on the host, fake tokens, sub-tables.
 mkcfg() { # args: id=limit overrides
   python3 - "$@" <<'P'
@@ -73,6 +74,42 @@ reset() { rm -rf "$t/state" "$t/heavy" "$t/alert"; : > "$FAKE_PUTS"; mkcfg > "$C
 is_cfg() { mkcfg "$@" > "$t/want.toml" || fail "mkcfg"; cmp -s "$CFG" "$t/want.toml"; }
 showdiff() { diff "$t/want.toml" "$CFG" | head -6 | tr '\n' ' '; }
 reset; mkcfg > "$t/orig.toml"
+
+# Replay timestamped load samples from guard.log at the incident's cron thresholds.
+# Start each window with a fresh fake config and feed each sample through the real guard.
+replay() {
+    local fixture="$root/scripts/fixtures/host-guard/$1.txt"
+    local marker day time sample
+    [ -s "$fixture" ] || fail "empty replay fixture: $1"
+    reset
+    mkdir -p "$t/state"
+    while read -r marker day time sample; do
+        [ "$marker" = '===' ] && [[ "$sample" == load5=* ]] || fail "bad replay header in $1"
+        : > "$t/state/guard.log"
+        HOST_GUARD_HIGH=85 HOST_GUARD_LOW=70 HOST_GUARD_HEAVY_RESUME=70 guard "${sample#load5=}" ||
+            fail "guard failed on $1 sample $day $time"
+        awk -v time="$time" '
+            /^  ALERT: .*stopped granting new heavy slots/ {print time, "pause"}
+            /^  ALERT: .*lowered runner limits/ {print time, "cut"}
+            /^  ALERT: .*heavy slots resumed/ {print time, "resume"}
+            /^  restored runner limit/ {print time, "restore"}
+        ' "$t/state/guard.log"
+    done < "$fixture"
+}
+quiet=$(replay quiet) || fail "(replay) quiet night"
+[ -z "$quiet" ] || fail "(replay) 2026-12-30 quiet night acted: $quiet"
+echo "(replay) 2026-12-30 quiet night: no trip"
+
+restored=$(replay restore) || fail "(replay) restore window"
+[ "$restored" = $'02:02:01 pause\n02:07:01 cut\n02:17:01 resume\n02:17:01 restore\n02:22:01 restore' ] ||
+    fail "(replay) 2026-12-31 restore window: ${restored:-no events}"
+echo "(replay) 2026-12-31 restore window: $restored"
+
+sawtooth=$(replay sawtooth) || fail "(replay) sawtooth window"
+[ "$sawtooth" = $'03:12:01 pause\n03:52:01 cut' ] ||
+    fail "(replay) 2026-12-31 sawtooth: expected pause at 03:12:01 and cut at 03:52:01, got ${sawtooth:-no events}"
+echo "(replay) 2026-12-31 sawtooth: $sawtooth"
+reset
 
 # (a) stage 2 lowers exactly 13 6->2, 4 6->3 (#6 untouched by default); nothing else in the file changes; backup of the original
 guard 150                       # hi=1: nothing

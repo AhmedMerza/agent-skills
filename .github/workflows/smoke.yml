@@ -41,3 +41,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test the heavy queue
         run: bash scripts/heavy-test.sh
+
+  host-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the host guard
+        run: bash scripts/host-guard-test.sh
