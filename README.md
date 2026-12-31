@@ -108,6 +108,7 @@ Limit restores keep their queue-based prioritization and the config hash check. 
 The guard measures CPU idle from successive kernel tick readings. After a gap of more than five cron minutes, the first reading sets a fresh baseline. A limit increase can step back on the next sample if it arrives within five cron minutes and the idle or memory brake trips. Once disk holds clear, local heavy slots reopen after five minutes of healthy capacity or load below the heavy resume threshold with healthy PSI. The guard recognizes its local marker by the exact `host-guard` line. If it cannot save ownership, it can still hold local heavy slots and alert while deferring new runner pauses.
 
 Each run attempts to append a sample to `~/.local/state/host-guard/pressure.jsonl` with `ts`, `fs`, `load1`, `psi_cpu10` and `psi_io10`. Unreadable measurements appear as JSON `null`. `guard.log` records runner actions and alerts. The guard atomically replaces state and quarantines unreadable JSON or malformed pause and limit records for inspection. It alerts and drops invalid CPU ticks, ramp records and timing fields individually. To disable it, create `~/.local/state/host-guard/DISABLED`.
+`scripts/mr-shots <MR> --pair before.png after.png "caption"` (or `--check`) — before/after screenshots in a GitLab MR or GitHub PR description: refuses mismatched sizes, uploads, writes a marked before/after table and fails unless the rendered page recognises every image. Test: `scripts/mr-shots-test.py`.
 
 ## Commands
 
