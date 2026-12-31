@@ -126,7 +126,7 @@ if [[ ${1:-} == --queue-transaction ]]; then
       mv -f -- "$seq_file.tmp" "$seq_file" || exit 1
     # A trailing delimiter marks priority atomically in the ticket name.
     # The old four-field IFS=. read ignores it and still sees a live ticket.
-    ticket="$ticket_prefix$sequence.$1.$2.$boot_id$3"
+    ticket="$ticket_prefix$sequence.$1.$2.$boot_id${3:-}"
     mkdir -- "$ticket" || exit 1
     exec 8>&-
     printf '%s\n' "$sequence"
@@ -543,12 +543,15 @@ queue_sleep() {
 mkdir -p "$dir"; chmod 1777 "$dir" 2>/dev/null || true
 queue_lock="$dir/$qlock"
 ticket_prefix="$queue_lock.ticket."
+# Keep using this version for helpers if the install symlink is swapped
+# while a foreground run is waiting.
+queue_script=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
 read -r boot_id < /proc/sys/kernel/random/boot_id || exit 1
 read_proc_stat "$$" || exit 1
 start_time=${proc_fields[19]}
 
 queue_transaction() {
-  exec setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-transaction "$queue_lock" "$boot_id" "$@"
+  exec setsid --wait "$BASH" "$queue_script" --queue-transaction "$queue_lock" "$boot_id" "$@"
 }
 while :; do
   status=0
@@ -581,7 +584,7 @@ queue_status() {
   local used message
   queue_snapshot
   used=$(exec 2>/dev/null
-    exec setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-slot-status "$dir" "$pre" "$n"
+    exec setsid --wait "$BASH" "$queue_script" --queue-slot-status "$dir" "$pre" "$n"
   ) || return
   [ -d "$ticket" ] || return
   message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"

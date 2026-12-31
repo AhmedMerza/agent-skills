@@ -169,6 +169,29 @@ priority_order() {
       enqueue 3 "$legacy_bin" "$order"
       await_output 'queued 3 of 3 waiting' "$dir/waiter-3"
       ;;
+    swap)
+      local link="$dir/installed-heavy" boot old_sequence
+      expected=$'2\n1'; last=1
+      read -r boot < /proc/sys/kernel/random/boot_id
+      # A pre-change foreground waiter can invoke the new registration helper
+      # during a swap. Its call lacks the priority argument.
+      old_sequence=$("$heavy_bin" --queue-transaction "$HEAVY_DIR/queue-batch.lock" "$boot" register "$$" 0) ||
+        fail "new helper rejected the old registration arguments"
+      rmdir "$HEAVY_DIR/queue-batch.lock.ticket.$old_sequence.$$.0.$boot" ||
+        fail "old registration did not create a normal ticket"
+
+      ln -s "$(realpath "$heavy_bin")" "$link"
+      enqueue 1 "$link" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      HEAVY_PRIORITY=1 enqueue 2 "$link" "$order"
+      await_output 'queued 1 of 2 waiting.*\[priority\]' "$dir/waiter-2"
+      legacy_bin=${HEAVY_LEGACY_BIN:-$dir/rollback-heavy}
+      if [ -z "${HEAVY_LEGACY_BIN:-}" ]; then
+        printf '#!/bin/sh\nexit 97\n' > "$legacy_bin"
+        chmod +x "$legacy_bin"
+      fi
+      ln -s "$legacy_bin" "$link.next" && mv -Tf "$link.next" "$link" || fail "rollback swap failed"
+      ;;
   esac
   flock -u 7
   await_output "^$last\$" "$order" 150
@@ -737,7 +760,7 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
-  priority-order|priority-pause|priority-fifo|priority-lanes|priority-mixed) priority_order "${1#priority-}"; exit ;;
+  priority-order|priority-pause|priority-fifo|priority-lanes|priority-mixed|priority-swap) priority_order "${1#priority-}"; exit ;;
   fifo-order) fifo_order; exit ;;
   fifo-stopped-registration) fifo_stopped_registration; exit ;;
   fifo-stopped-admission) fifo_stopped_admission; exit ;;
@@ -984,7 +1007,7 @@ unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
 fifo_order
-for scenario in order pause fifo lanes mixed; do priority_order "$scenario"; done
+for scenario in order pause fifo lanes mixed swap; do priority_order "$scenario"; done
 rm "$dir/order"
 fifo_killed_waiter
 original_path=$PATH
