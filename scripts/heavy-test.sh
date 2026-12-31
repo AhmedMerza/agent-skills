@@ -3,6 +3,7 @@ set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 heavy_bin="${HEAVY_BIN:-$root/scripts/heavy}"
+unset HEAVY_PRIORITY
 dir=$(mktemp -d)
 sleep_pids=()
 run_groups=()
@@ -95,12 +96,197 @@ queue_fixture() {
 }
 
 enqueue() {
-  local number=$1
-  setsid "$heavy_bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$dir/order" \
+  local number=$1 bin=${2:-$heavy_bin} order=${3:-$dir/order}
+  : > "$dir/waiter-$number"
+  setsid "$bin" bash -c 'echo "$1" >> "$2"' bash "$number" "$order" \
     7>&- >"$dir/waiter-$number" 2>&1 &
   waiter=$!
   run_groups+=("$waiter")
 }
+
+legacy_heavy() {
+  if [ -n "${HEAVY_LEGACY_BIN:-}" ]; then
+    legacy_bin=$HEAVY_LEGACY_BIN
+    echo "legacy heavy: $legacy_bin"
+    return
+  fi
+  legacy_bin="$dir/legacy-heavy"
+  if git -C "$root" show origin/main:scripts/heavy > "$legacy_bin" 2>/dev/null ||
+     { [ "${GITHUB_ACTIONS:-}" = true ] &&
+       git -C "$root" fetch --depth=1 --no-tags origin main:refs/remotes/origin/main &&
+       git -C "$root" show origin/main:scripts/heavy > "$legacy_bin"; }; then
+    echo "legacy heavy: origin/main:scripts/heavy"
+  else
+    sed '/^queue_has_predecessor() {/,/^}/d; s/queue_has_older/queue_has_predecessor/g; /^    ticket=/s/${3:-}//' \
+      "$heavy_bin" > "$legacy_bin" || fail "could not build the legacy FIFO fixture"
+    echo "legacy heavy: simulated legacy FIFO (origin/main unavailable)"
+  fi
+  chmod +x "$legacy_bin" || fail "could not make the legacy heavy fixture executable"
+}
+
+priority_order() {
+  local scenario=$1 i order="$dir/priority-$1.order" expected last legacy_bin status=0 priority_pid log_command
+  queue_fixture "priority-$scenario"
+  case "$scenario" in
+    order)
+      expected=$'4\n1\n2\n3'; last=3
+      for i in 1 2 3; do
+        enqueue "$i" "$heavy_bin" "$order"
+        await_output "queued $i of $i waiting" "$dir/waiter-$i"
+      done
+      HEAVY_PRIORITY=1 enqueue 4 "$heavy_bin" "$order"
+      priority_pid=$waiter
+      # Check admission order before checking the new status marker, so old
+      # heavy fails this regression specifically on ordering.
+      await_output 'queued [0-9]+ of 4 waiting' "$dir/waiter-4"
+      [ ! -e "$order" ] || fail "priority bypassed the batch slot cap"
+      [ ! -e "$HEAVY_DIR/priority.log" ] || fail "priority was logged before admission"
+      ;;
+    pause)
+      expected=$'2\n1'; last=1
+      touch "$HEAVY_DIR/PAUSE"
+      flock -u 7
+      enqueue 1 "$heavy_bin" "$order"
+      await_output 'host busy' "$dir/waiter-1"
+      HEAVY_OWNER=0 HEAVY_PRIORITY=1 enqueue 2 "$heavy_bin" "$order"
+      await_output 'host busy' "$dir/waiter-2"
+      await_output 'queued 1 of 2 waiting, slots used 0/1 \[priority\]' "$dir/waiter-2"
+      [ ! -e "$order" ] || fail "priority bypassed PAUSE"
+      rm "$HEAVY_DIR/PAUSE"
+      ;;
+    fifo)
+      expected=$'2\n3\n1'; last=1
+      enqueue 1 "$heavy_bin" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      for i in 2 3; do
+        HEAVY_PRIORITY=1 enqueue "$i" "$heavy_bin" "$order"
+        await_output "queued $((i - 1)) of $i waiting.*\[priority\]" "$dir/waiter-$i"
+      done
+      ;;
+    lanes)
+      expected=1; last=1
+      HEAVY_PRIORITY=1 enqueue 1 "$heavy_bin" "$order"
+      await_output 'slots used 1/1 \[priority\]' "$dir/waiter-1"
+      mkdir -p "$dir/priority-bin"
+      printf '#!/bin/sh\nexit 0\n' > "$dir/priority-bin/pytest"
+      chmod +x "$dir/priority-bin/pytest"
+      PATH="$dir/priority-bin:$PATH" assert_lane test pytest -k target
+      PATH="$dir/priority-bin:$PATH" HEAVY_PRIORITY=1 "$heavy_bin" pytest >"$dir/priority-full" 2>&1 || status=$?
+      [ "$status" -eq 64 ] || fail "priority allowed an untargeted test (exit $status)"
+      [ ! -e "$order" ] || fail "batch priority used an available test slot"
+      ;;
+    mixed)
+      last=3
+      legacy_heavy
+      enqueue 1 "$legacy_bin" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      HEAVY_PRIORITY=1 enqueue 2 "$heavy_bin" "$order"
+      await_output 'queued 1 of 2 waiting.*\[priority\]' "$dir/waiter-2"
+      enqueue 3 "$legacy_bin" "$order"
+      await_output 'queued 3 of 3 waiting' "$dir/waiter-3"
+      ;;
+    swap)
+      local link="$dir/installed-heavy" boot old_sequence real_heavy rollback="$dir/rollback-heavy"
+      expected=$'2\n1'; last=1
+      read -r boot < /proc/sys/kernel/random/boot_id
+      # A pre-change foreground waiter can invoke the new registration helper
+      # during a swap. Its call lacks the priority argument.
+      old_sequence=$("$heavy_bin" --queue-transaction "$HEAVY_DIR/queue-batch.lock" "$boot" register "$$" 0) ||
+        fail "new helper rejected the old registration arguments"
+      rmdir "$HEAVY_DIR/queue-batch.lock.ticket.$old_sequence.$$.0.$boot" ||
+        fail "old registration did not create a normal ticket"
+
+      real_heavy=$(realpath "$heavy_bin")
+      printf '#!/bin/sh\nexit 97\n' > "$rollback"
+      chmod +x "$rollback"
+      ln -s "$real_heavy" "$link"
+      ln -s "$rollback" "$link.next"
+      mkdir "$dir/swap-bin"
+      cat > "$dir/swap-bin/realpath" <<'SH'
+#!/bin/sh
+if [ "${2:-}" = "$SWAP_LINK" ]; then
+  mv -Tf "$SWAP_LINK.next" "$SWAP_LINK" || exit 1
+fi
+exec "$SWAP_REALPATH" "$@"
+SH
+      chmod +x "$dir/swap-bin/realpath"
+      SWAP_LINK="$link" SWAP_REALPATH="$(command -v realpath)" PATH="$dir/swap-bin:$PATH" \
+        timeout 5 "$link" true 7>&- >"$dir/swap-start.out" 2>&1 || status=$?
+      [ "$status" -eq 97 ] || fail "launch during rollback mixed executable versions (exit $status)"
+
+      ln -sfn "$real_heavy" "$link"
+      enqueue 1 "$link" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      HEAVY_PRIORITY=1 enqueue 2 "$link" "$order"
+      await_output 'queued 1 of 2 waiting.*\[priority\]' "$dir/waiter-2"
+      legacy_bin=${HEAVY_LEGACY_BIN:-$rollback}
+      ln -s "$legacy_bin" "$link.next" && mv -Tf "$link.next" "$link" || fail "rollback swap failed"
+      ;;
+    in-place)
+      local installed="$dir/working-heavy"
+      expected=$'1\n2'; last=2
+      legacy_heavy
+      cp -p "$heavy_bin" "$installed" && cp -p "$legacy_bin" "$installed.old" ||
+        fail "could not stage the in-place rollback fixture"
+      mkdir "$dir/replace-bin"
+      cat > "$dir/replace-bin/setsid" <<'SH'
+#!/usr/bin/env bash
+if [[ ${4:-} == --queue-transaction && ${7:-} == register && -f "$3.old" ]]; then
+  mv -f -- "$3.old" "$3" || exit 1
+fi
+exec "$REAL_SETSID" "$@"
+SH
+      chmod +x "$dir/replace-bin/setsid"
+      enqueue 1 "$legacy_bin" "$order"
+      await_output 'queued 1 of 1 waiting' "$dir/waiter-1"
+      REAL_SETSID="$(command -v setsid)" PATH="$dir/replace-bin:$PATH" \
+        HEAVY_PRIORITY=1 enqueue 2 "$installed" "$order"
+      await_output 'queued 2 of 2 waiting' "$dir/waiter-2"
+      cmp -s "$installed" "$legacy_bin" || fail "registration helper did not use the rolled-back executable"
+      ;;
+  esac
+  flock -u 7
+  await_output "^$last\$" "$order" 150
+  for i in "${run_groups[@]}"; do
+    wait "$i" || fail "priority ($scenario): waiter $i failed"
+  done
+  run_groups=()
+  exec 7>&-
+  if [ "$scenario" = mixed ]; then
+    # The older old waiter can race the priority ticket. The younger old
+    # waiter must see both tickets and wait its turn.
+    case "$(cat "$order")" in
+      $'1\n2\n3'|$'2\n1\n3') ;;
+      *) fail "mixed-version start order was $(paste -sd, "$order")" ;;
+    esac
+  else
+    [ "$(cat "$order")" = "$expected" ] ||
+      fail "priority ($scenario) start order was $(paste -sd, "$order"); expected $(tr '\n' ',' <<< "$expected" | sed 's/,$//')"
+  fi
+  if [ "$scenario" = order ]; then
+    grep -Eq 'queued 1 of 4 waiting, slots used 1/1 \[priority\]' "$dir/waiter-4" ||
+      fail "priority status omitted the priority marker or queue position"
+    printf -v log_command '%q ' bash -c 'echo "$1" >> "$2"' bash 4 "$order"
+    printf -v log_command 'pid=%s cwd=%q command=%s' "$priority_pid" "$PWD" "${log_command% }"
+    [ -f "$HEAVY_DIR/priority.log" ] || fail "priority admission was not logged"
+    [ "$(wc -l < "$HEAVY_DIR/priority.log")" -eq 1 ] &&
+      grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{4} ' "$HEAVY_DIR/priority.log" &&
+      [[ "$(cat "$HEAVY_DIR/priority.log")" == *" $log_command" ]] ||
+      fail "priority log did not contain exactly one admission with time, pid, cwd and command"
+  fi
+  echo "priority-$scenario: PASS"
+}
+
+owner_priority() (
+  local output
+  queue_fixture owner-priority
+  touch "$HEAVY_DIR/PAUSE"
+  output=$(HEAVY_OWNER=1 HEAVY_PRIORITY=1 timeout 5 "$heavy_bin" true 2>&1) ||
+    fail "owner+priority did not run during PAUSE: $output"
+  [[ "$output" == *"owner slot 1/1 acquired "* ]] || fail "owner+priority missed its reserved slot: $output"
+  [ ! -e "$HEAVY_DIR/priority.log" ] || fail "owner admission was logged as priority"
+  echo "priority-owner: PASS"
+)
 
 fifo_order() {
   local i expected actual
@@ -644,6 +830,8 @@ default_slots() (
 export HEAVY_DIR="$dir/regression-slots" HEAVY_RUN_DIR="$dir/runs"
 export HEAVY_SLOTS=1 HEAVY_BATCH_SLOTS=1 HEAVY_OWNER=0
 case "${1:-}" in
+  priority-order|priority-pause|priority-fifo|priority-lanes|priority-mixed|priority-swap|priority-in-place) priority_order "${1#priority-}"; exit ;;
+  priority-owner) owner_priority; exit ;;
   fifo-order) fifo_order; exit ;;
   fifo-stopped-registration) fifo_stopped_registration; exit ;;
   fifo-stopped-admission) fifo_stopped_admission; exit ;;
@@ -890,6 +1078,8 @@ unset 'run_groups[-1]'
 echo "recycled-run-pid: PASS"
 
 fifo_order
+for scenario in order pause fifo lanes mixed swap in-place; do priority_order "$scenario"; done
+owner_priority || exit 1
 rm "$dir/order"
 fifo_killed_waiter
 original_path=$PATH
