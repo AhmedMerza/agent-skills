@@ -28,7 +28,9 @@ the UI. This is a suggestion to the user, not a silent backend edit.
 6. **Time comes as instants the client can phrase.** `runs_out_at`, `valid_until`, `eta`,
    `ship_by` (ISO, server-computed from usage/plan); the client renders words in the locale.
 7. **Series for sparklines are fixed-length.** `series [{date, value}]` for 7/14/30 days, zero-filled,
-   plus the previous-period series when the chart compares.
+   plus the previous-period series when the chart compares. A headline comparison comes computed:
+   `usual {value, basis, sample_size}`, cut at the same time of day while the period is still open,
+   and `null` when there are too few past days to call anything usual.
 8. **Lists carry their row summary.** `first_item_name` + `extra_item_count`, `owner {initials, tint}`,
    thumbnails with sizes — so a row never needs a second request.
 9. **Mutations return the recomputed view.** A count change, receive or stage move returns the

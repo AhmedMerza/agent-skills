@@ -74,6 +74,28 @@ foot of the card ("Are we on track?"), so a reader scans the questions to find t
 Mixed formats share one grid of equal-height cards; the label, the number's size and its position
 stay identical in every card, so the row still reads as one set.
 
+**Who opens the page picks the lead number.** Name that person and the question they arrive with.
+- "How are we doing?" (owner, manager, vendor): lead with the number, its change and one small chart.
+- "What needs me?" (dispatcher, support): lead with the exceptions; a growth trend helps them fix nothing.
+- "What do I do next?" (driver, picker): lead with the next task, no key figures above it.
+- Two kinds of reader on one page: lead for the one who opens it most, and give the other an overview.
+
+On a phone the lead is one card: the big number with its change and chart, then the other key figures
+in a small row inside the same card. All stay visible; never put them behind a swipe (a carousel
+showing "48 orders" hides "3 late"). With no trend to lead, the whole card is that one row.
+
+**A comparison must be fair, and must earn its place.**
+- Add one only if it would change what the reader does. At most one chart per card; the other figures
+  get a few words, and their history opens on tap.
+- A day still in progress compares with the **same time of day**, never with a finished day.
+- Where weekdays differ, compare with a **usual** one (average of the last four same weekdays), not
+  a single day that may have been a holiday or a promotion. Name it: "↑ 12% vs a usual Thursday".
+  Drop or relabel it when the past weeks are not usual (Ramadan, Eid, sales season, a new branch).
+- A bad count that grows with volume (late, failed, returned) is judged by its **rate**: the card says
+  "3 · usually 1", the detail says "6% late, usually 2%".
+- A queue waiting for action shows the age of its oldest item ("2 · oldest 25 min"), not a trend.
+- Progress through a known total shows the total ("31 of 48"), not a trend.
+
 ### Every number is a door
 
 A count or KPI the user cannot open is a claim they cannot check ("20 merchants" — which 20?).
@@ -214,7 +236,7 @@ Question: *is anything off today, compared with usual?*
   contact — a value-carrying action), and after the fix shows the handled state with Undo instead
   of vanishing. No exceptions → one calm line ("Nothing needs you · checked 2 min ago"), not an
   empty band.
-- Key figures, each in the format its question needs ([Key figures — the format follows the question](#key-figures--the-format-follows-the-question)): a delta vs the previous period, a 7–30 point series, progress to a goal or a threshold; each opens its members.
+- Key figures, each in the format its question needs ([Key figures — the format follows the question](#key-figures--the-format-follows-the-question)): a delta vs a [fair comparison](#key-figures--the-format-follows-the-question), a 7–30 point series, progress to a goal or a threshold; each opens its members.
   One of them may be the hero (inverted or larger) when it is the page's answer. One headline total
   per measure on the first screen: if the chart's figure and a key figure are different measures
   (paid vs sales after refunds), they differ in label *and* size, or the chart shows the key figure's
@@ -223,7 +245,7 @@ Question: *is anything off today, compared with usual?*
   the first screenful at 1440×900.
 - Controls (date range, filters) are compact and sit in the header row, not a card of their own
   above the content; explanatory text goes behind a disclosure.
-- Ranked bars with thumbnails; live list with status pills. Every number has a comparison.
+- Ranked bars with thumbnails; live list with status pills.
 
 ### 5. Catalog / gallery (products, looks, listings)
 Question: *which one do I want, and can I get it in one move?*
@@ -277,7 +299,8 @@ Question: *what do I need in my hand right now?*
 ## Bulk selection and bulk edit (any table where people change many rows at once)
 
 **Checkboxes set the scope.**
-- Row checkboxes plus a header checkbox (indeterminate when some are selected). Selecting replaces
+- On desktop: row checkboxes plus a header checkbox (indeterminate when some are selected). On a phone
+  they appear [only while selecting](#working-lists-on-a-phone-ops-dispatch-support). Selecting replaces
   the table header with a selection bar: "3 bookings selected", Clear selection, then the actions,
   each carrying the count ("Delete 3", "Edit 3"). Count, actions and row tint update on every click.
 - Only a checkbox (or shift-click for a range) changes the selection. Expanding a row, opening its
@@ -309,8 +332,20 @@ Question: *what do I need in my hand right now?*
 ## Working lists on a phone (ops, dispatch, support)
 - **Density:** at least 5–7 rows per phone screen. Header + filters + search take ≤ 30% of the
   first screen; collapse the stage rail into a segmented control or the app bar on scroll.
+- **Filters fold when they need more than one row** (filters and sorting together): one button opens
+  a sheet. The button carries the number of active filters, and each active filter is a removable chip
+  beside the list title; a filtered list with no sign of it reads as missing records. A filter people
+  switch all day stays visible.
+- **A row holds who, what, when and one key value;** the rest opens on tap. Problems never hide:
+  late, failed or unassigned keeps its chip on the closed row.
+- **An occasional add form is not parked above the list.** It opens in a sheet from a labelled button
+  ("New order", not a bare "+"). It stays on the page where adding is the main job (a till, a scanner).
+- **Checkboxes appear only while selecting,** after "Select" or a long-press. A bar with the count and
+  counted actions ("2 selected · Assign 2") then replaces the bottom navigation, until "Done".
+  Desktop tables keep their checkboxes.
 - **Per-row actions** are a trailing icon, swipe, or long-press — not a full-width button on every
-  card. Multi-select for bulk (dispatch 5 at once), per [Bulk selection and bulk edit](#bulk-selection-and-bulk-edit-any-table-where-people-change-many-rows-at-once).
+  card. Swipe and long-press are shortcuts: the same actions also show in the opened row or a menu.
+  Multi-select for bulk (dispatch 5 at once), per [Bulk selection and bulk edit](#bulk-selection-and-bulk-edit-any-table-where-people-change-many-rows-at-once).
 - **No redundant labels:** don't repeat the active tab or filter in every row ("Unassigned" pill
   inside the Unassigned tab), and don't badge a count the screen already shows.
 - **Truncation priority:** the name/identity keeps its width; times and meta shrink, move to the
@@ -348,7 +383,8 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 ## Checklist
 - [ ] The page's one question is written down, and the first screenful answers it.
 - [ ] Every status, progress, quantity-vs-target and money-owed fact uses a device, not text.
-- [ ] Every number has a comparison (target, previous period, par, total).
+- [ ] The page's main reader is named and picks the lead number; the other key figures stay visible, none behind a swipe.
+- [ ] Every key figure has the comparison that helps its reader act (target, usual level, par, total, oldest waiting); an unfinished day is compared at the same time of day.
 - [ ] Each key figure's format follows its question (now / better? / trend / goal / standard / mix), and the question is printed on the card.
 - [ ] Movements show as waterfall bars, shares with counts as labelled share bars, short facts as stat columns, a few priced options as selectable cards.
 - [ ] Bulk tables: selection bar with count, counted actions, expanding never selects, side-panel edit with per-field "Edited", change and error counts, and a save button that counts what it saves.
@@ -358,7 +394,8 @@ row height; Table ↔ Cards moves each row into its card (recipes in `animate`'s
 - [ ] Devices come from the kit; a missing one is added to the kit, not hand-rolled in the page.
 - [ ] The API contract for each device is listed ([data-for-visuals.md](data-for-visuals.md)).
 - [ ] Mobile layout chosen per archetype (sheet, stacked cards, scrolling chips, bottom dock).
-- [ ] Working lists show 5–7 rows per phone screen; row actions are icons/swipe, not full buttons.
+- [ ] Working lists show 5–7 rows per phone screen; row actions are icons/swipe, not full buttons, and swipe is never the only way.
+- [ ] Phone lists: folded filters show their count and chips, problems show on closed rows, checkboxes only while selecting, occasional add forms open from a labelled button.
 - [ ] Every table has a remembered density toggle; people lists also have a remembered Table | Cards switch with identical fields in both.
 - [ ] Identity marks show the photo when there is one and fall back to tinted initials (also on a failed load); the line under a person's name is the phone, not the email.
 - [ ] One solid primary per screen, in the thumb zone; close and back look different.
