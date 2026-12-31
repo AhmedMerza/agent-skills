@@ -384,8 +384,19 @@ else
   exec "$REAL_AWK" "$@"
 fi
 SH
-  chmod +x "$dir/slow-progress-bin/awk"
-  PATH="$dir/slow-progress-bin:$PATH" PROGRESS_ENTERED="$dir/progress-entered" REAL_AWK="$(command -v awk)" \
+  cat > "$dir/slow-progress-bin/setsid" <<'SH'
+#!/usr/bin/env bash
+if [[ ${4:-} == --queue-slot-status ]]; then
+  : > "$PROGRESS_ENTERED"
+  sleep 8
+  echo 0
+  exit
+fi
+exec "$REAL_SETSID" "$@"
+SH
+  chmod +x "$dir/slow-progress-bin/"{awk,setsid}
+  REAL_AWK="$(command -v awk)" REAL_SETSID="$(command -v setsid)" \
+    PATH="$dir/slow-progress-bin:$PATH" PROGRESS_ENTERED="$dir/progress-entered" \
     HEAVY_POLL=1 HEAVY_PROGRESS=60 setsid "$heavy_bin" bash -c 'echo "$EPOCHREALTIME" > "$1"' bash "$dir/started" \
     >"$dir/slow-progress.out" 2>&1 &
   pid=$!

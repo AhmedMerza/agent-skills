@@ -150,6 +150,30 @@ if [[ ${1:-} == --queue-transaction ]]; then
   exit 75
 fi
 
+# Probe one lane in a separate session so a stopped waiter cannot pin a slot.
+# Serialize reporters on the directory inode so they never count each other's
+# probes. Admission uses its own mutex and never waits for this directory lock.
+if [[ ${1:-} == --queue-slot-status ]]; then
+  dir=$2 pre=$3 n=$4 used=0
+  exec 8<"$dir" || exit 1
+  flock 8 || exit 1
+  for ((slot = 1; slot <= n; slot++)); do
+    slot_file="$dir/$pre$slot"
+    [ -e "$slot_file" ] || continue
+    # The probe owns the only copy of this open description. Its exit
+    # releases any acquired lock without another command or a parent ack.
+    if flock -E 75 -n 3 3<"$slot_file"; then
+      continue
+    elif [ "$?" -eq 75 ]; then
+      ((used += 1))
+    else
+      exit 1
+    fi
+  done
+  printf '%s\n' "$used"
+  exit
+fi
+
 run_identity() {
   local pid=$1 boot_id
   local -a proc_fields
@@ -520,29 +544,11 @@ queue_snapshot() {
 }
 
 queue_status() {
-  local device major minor device_key slot slot_keys= used message
+  local used message
   queue_snapshot
-  device=$(stat -Lc %d -- "$dir/$qlock") || return
-  # Decode Linux dev_t for the device:inode keys in /proc/locks.
-  major=$(((device >> 8) & 0xfff))
-  minor=$(((device & 0xff) | ((device >> 12) & 0xfff00)))
-  printf -v device_key '%02x:%02x' "$major" "$minor"
-  for ((slot = 1; slot <= n; slot++)); do
-    if [ -e "$dir/$pre$slot" ]; then
-      slot_keys+=" $device_key:$(stat -Lc %i -- "$dir/$pre$slot")"
-    fi
-  done
-  # The read can outlive the reporter when the kernel stalls. Give it
-  # only the sampling pipe so it cannot keep the caller's output open.
   used=$(exec 2>/dev/null
-    exec awk -v slots="$slot_keys" '
-    BEGIN {
-      count = split(slots, keys)
-      for (i = 1; i <= count; i++) slot[keys[i]] = 1
-    }
-    $2 == "FLOCK" && $6 in slot { used++ }
-    END { print used + 0 }
-  ' /proc/locks)
+    exec setsid --wait "$BASH" "${BASH_SOURCE[0]}" --queue-slot-status "$dir" "$pre" "$n"
+  ) || return
   [ -d "$ticket" ] || return
   message="estimated queue position: queued $position of $waiting waiting, slots used $used/$n"
   echo "[heavy] $message" >&2
