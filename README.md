@@ -84,6 +84,8 @@ The pipeline above is documentation, so it does not by itself make an agent choo
 
 ## Host load protection
 
+`scripts/mr-shots <MR> --pair before.png after.png "caption"` (or `--check`) — before/after screenshots in a GitLab MR or GitHub PR description: refuses mismatched sizes, uploads, writes a marked before/after table and fails unless the rendered page recognises every image. Test: `scripts/mr-shots-test.py`.
+
 `scripts/heavy <command...>` — host-wide cap (3 at once, fair queue, nice 19, one shared slot dir `/tmp/heavy-slots`) for local test runs and heavy builds; refuses untargeted test runs. `scripts/host-guard.sh` — cron load guard (every 5 min): logs load and top processes to `~/.local/state/host-guard/`, counts runs with 5-min load above HIGH (100 by default), resets the count below LOW (60 by default), pauses new heavy slots at two high runs, then lowers the `limit` of the heavy runner lanes in `~/.gitlab-runner/config.toml` (never below 1, never pauses a runner; hash-guarded, backed up) and restores them one per run below 60, alerts, reports (never kills) dev servers older than 24 h. Disable: `touch ~/.local/state/host-guard/DISABLED`. Both are linked into `~/.local/bin` by `install-skills.sh`.
 
 ## Commands
